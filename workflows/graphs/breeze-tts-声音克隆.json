@@ -1,0 +1,67 @@
+{
+ "8": {
+  "inputs": {
+   "text": "大家好，我今天非常高兴跟大家见面",
+   "reference_text": "九天玄刹，化为神雷，煌煌天威，以剑引之。",
+   "cfg_scale": 1,
+   "max_new_tokens": 1500,
+   "temperature": 0.9,
+   "top_k": 50,
+   "top_p": 1,
+   "repetition_penalty": 1.1,
+   "depth_temperature": 0.9,
+   "depth_top_k": 50,
+   "depth_top_p": 1,
+   "seed": 2135272918,
+   "breeze_model": [
+    "9",
+    0
+   ],
+   "reference_audio": [
+    "10",
+    0
+   ]
+  },
+  "class_type": "BreezeTTS2VoiceClone",
+  "_meta": {
+   "title": "Breeze TTS 2 Voice Clone"
+  }
+ },
+ "9": {
+  "inputs": {
+   "model": "bf16 (best quality)",
+   "dtype": "auto",
+   "device": "auto",
+   "attention": "auto",
+   "decode_mode": "eager",
+   "download_if_missing": true
+  },
+  "class_type": "BreezeTTS2LoadModel",
+  "_meta": {
+   "title": "Breeze TTS 2 Load Model"
+  }
+ },
+ "10": {
+  "inputs": {
+   "audio": "example.flac"
+  },
+  "class_type": "LoadAudio",
+  "_meta": {
+   "title": "加载音频"
+  }
+ },
+ "11": {
+  "inputs": {
+   "filename_prefix": "audio/ComfyUI",
+   "format": "flac",
+   "audio": [
+    "8",
+    0
+   ]
+  },
+  "class_type": "SaveAudioAdvanced",
+  "_meta": {
+   "title": "保存音频（高级）"
+  }
+ }
+}

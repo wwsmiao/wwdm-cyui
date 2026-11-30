@@ -150,10 +150,11 @@
 .cv-node-empty svg { width: 30px; height: 30px; }
 .cv-node-audio {
   display: flex; flex-direction: column; align-items: center; gap: 9px;
-  color: #98a096; font-size: 10.5px; max-width: 90%;
+  color: #98a096; font-size: 10.5px; max-width: 90%; width: 100%; padding: 0 8px;
 }
 .cv-node-audio svg { width: 30px; height: 30px; color: #788076; }
 .cv-node-audio span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.cv-node-audio audio { width: 100%; height: 30px; margin-top: 2px; }
 
 .cv-node-foot {
   padding: 7px 9px; display: flex; align-items: center; gap: 6px;
@@ -495,6 +496,9 @@
 
 /* 拖节点时不要顺带选中文本（从文本区域起拖也一样） */
 .cv-node.dragging, .cv-node.dragging * { user-select: none !important; cursor: grabbing !important; }
+/* 拖节点期间整块画布禁选：防止指针扫过别的文字节点时把它们的文字也拖选中 */
+#canvasView.dragging-node, #canvasView.dragging-node * { user-select: none !important; }
+#canvasView.dragging-node { cursor: grabbing; }
 
 /* 节点名：双击可改名，给一点可点提示 */
 .cv-node-name { cursor: text; }

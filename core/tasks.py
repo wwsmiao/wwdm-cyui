@@ -388,8 +388,8 @@ class TaskManager:
     def _collect_files(outputs: dict) -> list:
         files = []
         for node_output in (outputs or {}).values():
-            # 图片节点给 images，视频节点给 gifs / videos，统一当文件处理
-            for key in ("images", "gifs", "videos"):
+            # 图片节点给 images，视频节点给 gifs / videos，音频节点给 audio，统一当文件处理
+            for key in ("images", "gifs", "videos", "audio"):
                 files.extend(node_output.get(key) or [])
         return files
 
@@ -584,6 +584,10 @@ class TaskManager:
                 need = max(1, int(getattr(wf_obj, "min_images", 1) or 1))
                 if given < need:
                     raise ComfyError(f"「{wf_obj.name}」至少需要 {need} 张参考图，现在只有 {given} 张")
+            # 声音克隆这类要参考音频的工作流：没音频直接说清楚，别等 ComfyUI 报错
+            if wf_obj is not None and getattr(wf_obj, "needs_audio", False):
+                if not str(params.get("audio") or "").strip():
+                    raise ComfyError(f"「{wf_obj.name}」需要一段参考音频，请先选音频再提交")
             self.projects.update_task(task_id, status="submitting", progress=2)
             prompt_id = self.comfy.submit(graph)
             self._by_prompt[prompt_id] = task_id
@@ -629,8 +633,8 @@ class TaskManager:
             outputs = entry.get("outputs", {})
             files = []
             for node_output in outputs.values():
-                # 图片节点给 images，视频节点给 gifs / videos，统一当文件处理
-                for key in ("images", "gifs", "videos"):
+                # 图片节点给 images，视频节点给 gifs / videos，音频节点给 audio，统一当文件处理
+                for key in ("images", "gifs", "videos", "audio"):
                     files.extend(node_output.get(key) or [])
             if files:
                 return self._save_files(task_id, files)

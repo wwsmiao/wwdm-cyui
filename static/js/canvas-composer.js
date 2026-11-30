@@ -656,10 +656,12 @@ const CanvasComposer = {
     const limits = wf.limits || {};
     // 多参考素材（图 + 视频 + 音频一起进同一个任务）只在这种工作流里出现
     const multiModal = !isInpaint && (limits.videos != null || limits.audios != null);
-    // 普通图片 / 视频工作流只吃图片，视频与音频留给提示词节点
+    // 声音克隆这类工作流只吃参考音频；普通图片 / 视频工作流只吃图片
+    const needsAudio = !isInpaint && !!wf.needs_audio;
     let media = isInpaint ? [] : Canvas.mediaRefsFor(genId).filter((ref) => {
       if (ref.kind === "prompt") return true;
       const kind = ref.kind || "image";
+      if (needsAudio && !wf.needs_image) return kind === "audio";
       return multiModal ? true : kind === "image";
     });
     // 按类型分别卡上限（图 9 / 视频 3 / 音频 3）
@@ -679,6 +681,12 @@ const CanvasComposer = {
       toast(`这个工作流最多 ${limits.images ?? "∞"} 图 / ${limits.videos ?? "∞"} 视频 / ${limits.audios ?? "∞"} 音频，已忽略 ${dropped} 个`);
     }
     const hasImage = media.some((ref) => (ref.kind || "image") === "image");
+    if (needsAudio && !media.some((ref) => (ref.kind || "image") === "audio")) {
+      return Dialog.warn({
+        title: "缺少参考音频",
+        message: "声音克隆需要一段参考音频：从音频素材节点拉一条线过来，或点「+」添加音频。",
+      });
+    }
     if (wf.needs_image && !hasImage && !(isInpaint && gen.params?.image)) {
       return Dialog.warn({
         title: isInpaint ? "缺少遮罩图" : "缺少参考素材",
@@ -703,11 +711,11 @@ const CanvasComposer = {
       const local = (wf.engine || "comfy") === "python";
       const prepared = local ? media : await Canvas.prepareRefs(media);
       // 多参考工作流把所有素材塞进同一个任务；其余按 images_per_task 分组
-      const per = multiModal || local
+      const per = multiModal || local || needsAudio
         ? Math.max(1, prepared.length)
         : Math.max(1, Number(wf.images_per_task) || 1);
       const jobs = [];
-      if (wf.needs_image && prepared.length) {
+      if ((wf.needs_image || needsAudio) && prepared.length) {
         for (let i = 0; i < prepared.length; i += per) jobs.push(prepared.slice(i, i + per));
       } else {
         jobs.push(null);

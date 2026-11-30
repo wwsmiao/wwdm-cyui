@@ -60,6 +60,7 @@ const Works = {
     const running = ["queued", "submitting", "running"].includes(task.status);
     const first = task.images[0] || "";
     const isVideo = (task.kind === "video") || /\.(mp4|webm|mov|mkv)$/i.test(first);
+    const isAudio = !isVideo && ((task.kind === "audio") || /\.(flac|wav|mp3|m4a|ogg|opus|aac)$/i.test(first));
     let cover;
     if (!task.images.length) cover = `<div class="placeholder">${icon("image")}</div>`;
     else if (isVideo) {
@@ -67,17 +68,25 @@ const Works = {
       const ratio = task.width && task.height ? ` style="aspect-ratio:${task.width}/${task.height}"` : "";
       cover = `<video src="${first}" muted loop playsinline preload="metadata"${ratio}></video>
         <span class="play-badge">${icon("video")}</span>`;
+    } else if (isAudio) {
+      // 音频作品：封面区放一个可直接播放的播放器，不占大块面积
+      cover = `<div class="work-audio">
+        <span class="audio-mark">${icon("mic")}</span>
+        <audio src="${first}" controls preload="metadata"></audio>
+      </div>`;
     } else cover = `<img src="${first}" alt="作品" loading="lazy">`;
     const overlay = running ? `
       <div class="progress-overlay"><div class="ring"></div>
         <span>${task.progress || 0}%${task.node ? ` · 节点 ${escapeHtml(task.node)}` : ""}</span></div>` : "";
     const badge = `<span class="status-badge ${stateClass}"><i></i>${label}</span>`;
     const [cw, ch] = sizeForParams(task.params);
-    // 视频不按像素算尺寸，角标改显示时长
+    // 视频不按像素算尺寸，角标改显示时长；音频显示「音频」
     const resBadge = isVideo
       ? `<span class="res-badge">${Number(task.params?.duration || 3)}s 视频</span>`
-      : `<span class="res-badge">${task.width || cw} × ${task.height || ch}</span>`;
-    const countBadge = task.images.length > 1
+      : isAudio
+        ? `<span class="res-badge">${task.duration ? `${task.duration}s 音频` : "音频"}</span>`
+        : `<span class="res-badge">${task.width || cw} × ${task.height || ch}</span>`;
+    const countBadge = (!isAudio && task.images.length > 1)
       ? `<span class="count-badge">${task.images.length} 张</span>` : "";
     const customName = (task.image_names || {})[first] || "";
     const nameRow = customName
@@ -405,6 +414,11 @@ const Works = {
       img.removeAttribute("src");
       media.hidden = false;
       media.innerHTML = `<video src="${src}" controls autoplay loop playsinline></video>`;
+    } else if (/\.(flac|wav|mp3|m4a|ogg|opus|aac)$/i.test(src)) {
+      img.hidden = true;
+      img.removeAttribute("src");
+      media.hidden = false;
+      media.innerHTML = `<audio src="${src}" controls autoplay></audio>`;
     } else {
       media.hidden = true;
       media.innerHTML = "";

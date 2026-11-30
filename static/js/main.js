@@ -78,7 +78,7 @@ async function initSettings() {
     $$(".settings-panel").forEach((panel) => {
       panel.hidden = panel.dataset.panel !== btn.dataset.section;
     });
-    if (btn.dataset.section === "workflow" || btn.dataset.section === "video") WorkflowParams.load().catch(() => {});
+    if (["workflow", "video", "audio"].includes(btn.dataset.section)) WorkflowParams.load().catch(() => {});
     if (btn.dataset.section === "manifest") Manifest.load().catch(() => {});
     if (btn.dataset.section === "templates") PromptTemplates.load().catch(() => {});
     if (btn.dataset.section === "prompt") PromptParams.load().catch(() => {});

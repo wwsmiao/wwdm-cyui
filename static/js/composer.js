@@ -101,12 +101,13 @@ const Composer = {
     const kind = this.kindOf(wf);
     const promptMode = kind === "prompt";
     const video = kind === "video";
+    const audio = kind === "audio";
 
     // 选中某个工作流时，左上角媒体类型跟着切过去
     this.setMediaType(kind);
 
-    // 提示词模式：藏掉生成参数，露出提示词功能选择
-    $("#paramsChip").hidden = promptMode;
+    // 提示词模式：藏掉生成参数，露出提示词功能选择；音频也没有尺寸/张数可调
+    $("#paramsChip").hidden = promptMode || audio;
     $("#functionChip").hidden = !promptMode;
     if (promptMode) {
       const notice = $("#paramsNotice");
@@ -150,6 +151,9 @@ const Composer = {
     if (scale) {
       notice.hidden = false;
       notice.textContent = `${wf.name || "当前工作流"}：只有放大倍数可调，其余参数由工作流固定。`;
+    } else if (audio) {
+      notice.hidden = false;
+      notice.textContent = `${wf.name || "当前工作流"}：输出音频，没有尺寸与张数；音色描述、采样参数在 设置 → 音频参数 里调。`;
     } else if (locked) {
       const reasons = [];
       if (!size) reasons.push("输出尺寸与参考图一致");
@@ -173,7 +177,9 @@ const Composer = {
         ? (wf.grid
           ? `${wf.name || "当前工作流"}不需要提示词：按顺序放好图片、选好行列即可`
           : `${wf.name || "当前工作流"}不需要提示词，只需左侧放一张参考图`)
-        : (video ? "描述要生成的视频画面..." : "描述要生成的图片...");
+        : audio
+          ? "写下要朗读的文字（可带 (sigh)(laughs) 这类语气标记）..."
+          : (video ? "描述要生成的视频画面..." : "描述要生成的图片...");
       // 注意：不清空输入框。切到不需要提示词的工作流时把文字留着，切回来还在
     }
 
@@ -197,6 +203,14 @@ const Composer = {
       text = "还没有可用工作流，先到设置里接入。";
     } else if (kind === "prompt") {
       if (refs) text = `已选 ${refs} 个素材，会按顺序一起交给提示词模型。`;
+    } else if (wf.needs_audio) {
+      // 声音克隆：必须有一段参考音频（图片素材这里用不上）
+      const audios = State.references.filter((ref) => (ref.kind || "image") === "audio");
+      if (!audios.length) {
+        text = `「${wf.name}」需要一段参考音频：点左上角「素材」添加音频，并在 设置 → 音频参数 里填好它的逐字稿。`;
+      } else {
+        text = `参考音频：${audios[0].origin || audios[0].name}（音色取自这段音频，逐字稿在 设置 → 音频参数 里改）。`;
+      }
     } else if (wf.needs_image) {
       const noPrompt = wf.supports_prompt === false;
       const limits = wf.limits || {};
@@ -236,7 +250,8 @@ const Composer = {
       if (wf.available === false) return false;
       const kind = wf.kind || "image";
       if (type === "prompt") return kind === "llm";
-      if (kind === "llm") return false;
+      if (type === "audio") return kind === "audio";
+      if (kind === "llm" || kind === "audio") return false;
       return type === "video" ? kind === "video" : kind !== "video";
     });
   },
@@ -293,14 +308,17 @@ const Composer = {
       }
     }
     State.mediaType = type;
-    const labels = { image: "图片", video: "视频", prompt: "提示词" };
-    const icons = { image: "#i-image", video: "#i-video", prompt: "#i-text" };
+    const labels = { image: "图片", video: "视频", audio: "音频", prompt: "提示词" };
+    const icons = { image: "#i-image", video: "#i-video", audio: "#i-mic", prompt: "#i-text" };
     $("#mediaLabel").textContent = labels[type] || "图片";
     $("#mediaSelectBtn use").setAttribute("href", icons[type] || "#i-image");
-    // 提示词模式里这些不再只是「参考图」，图片/视频/音频都算素材
+    // 提示词 / 音频模式里这些不再只是「参考图」，图片/视频/音频都算素材
+    const audio = type === "audio";
     const refLabel = $("#refBtn span");
-    if (refLabel) refLabel.textContent = type === "prompt" ? "素材" : "参考图";
-    $("#refBtn").title = type === "prompt" ? "添加图片 / 视频 / 音频素材" : "添加参考图";
+    if (refLabel) refLabel.textContent = (type === "prompt" || audio) ? "素材" : "参考图";
+    $("#refBtn").title = type === "prompt"
+      ? "添加图片 / 视频 / 音频素材"
+      : audio ? "添加参考音频 / 图片素材" : "添加参考图";
     $$("#mediaMenu button").forEach((node) => node.classList.toggle("active", node.dataset.type === type));
     // 提示词被锁（纯放大等不需要提示词的工作流）时不覆盖占位文案
     const promptEl = $("#promptInput");
@@ -309,7 +327,9 @@ const Composer = {
         ? "描述视频里的动作、镜头与氛围..."
         : type === "prompt"
           ? "写下想要的提示词，或让模型帮你反推 / 改写..."
-          : "描述要生成的图片...";
+          : audio
+            ? "写下要朗读的文字（可带 (sigh)(laughs) 这类语气标记）..."
+            : "描述要生成的图片...";
     }
     if (!changed || !switchWorkflow || !State.workflows.length) {
       this.updateHint();
@@ -333,10 +353,11 @@ const Composer = {
     this.updateHint();
   },
 
-  /* 工作流属于哪种媒体：llm → prompt，其余看 kind */
+  /* 工作流属于哪种媒体：llm → prompt，audio 单独一类，其余看 kind */
   kindOf(wf) {
     const kind = wf?.kind || "image";
     if (kind === "llm") return "prompt";
+    if (kind === "audio") return "audio";
     return kind === "video" ? "video" : "image";
   },
 
@@ -349,7 +370,7 @@ const Composer = {
     }
     box.innerHTML = list.map((wf) => `
       <button class="workflow-item ${wf.id === State.workflow ? "active" : ""}" data-id="${escapeHtml(wf.id)}">
-        <span class="wf-icon">${icon(wf.kind === "video" ? "video" : "image")}</span>
+        <span class="wf-icon">${icon(wf.kind === "video" ? "video" : wf.kind === "audio" ? "mic" : "image")}</span>
         <span><span class="wf-name">${escapeHtml(wf.name)}</span>
           <span class="wf-desc" style="display:block">${escapeHtml(wf.description)} · ${
             wf.engine === "python" ? "本地运算" : `${wf.node_count} 节点`}</span></span>
@@ -990,8 +1011,12 @@ const Composer = {
     const limits = workflow.limits || {};
     // 多参考素材（图 + 视频 + 音频一起进同一个任务）只在这种工作流里出现
     const multiModal = limits.videos != null || limits.audios != null;
-    let refs = workflow.needs_image ? State.references : [];
-    if (!multiModal) {
+    const needsAudio = !!workflow.needs_audio;
+    let refs = (workflow.needs_image || needsAudio) ? State.references : [];
+    if (needsAudio && !workflow.needs_image) {
+      // 声音克隆只认参考音频，而且一次只用第一段
+      refs = refs.filter((ref) => (ref.kind || "image") === "audio").slice(0, 1);
+    } else if (!multiModal) {
       // 普通图片 / 视频工作流只吃图：附带的视频音频在这里就丢掉，别去占 image 的槽
       refs = refs.filter((ref) => (ref.kind || "image") === "image");
     }
@@ -1019,6 +1044,12 @@ const Composer = {
           : video
             ? "图生视频需要一张参考图作为首帧，点左侧「参考图」选一张。"
             : "当前工作流需要参考图，点左侧「参考图」选一张。",
+      });
+    }
+    if (needsAudio && !refs.length) {
+      return Dialog.warn({
+        title: "缺少参考音频",
+        message: "声音克隆需要一段参考音频：点左上角「素材」添加一段音频（wav / flac / mp3 都行）。",
       });
     }
     try {

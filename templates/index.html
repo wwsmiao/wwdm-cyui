@@ -379,6 +379,7 @@
           <div class="media-menu" id="mediaMenu" hidden>
             <button class="active" data-type="image"><svg class="tiny"><use href="#i-image"/></svg>图片</button>
             <button data-type="video"><svg class="tiny"><use href="#i-video"/></svg>视频</button>
+            <button data-type="audio"><svg class="tiny"><use href="#i-mic"/></svg>音频</button>
             <button data-type="prompt"><svg class="tiny"><use href="#i-text"/></svg>提示词</button>
           </div>
         </div>
@@ -617,6 +618,7 @@
           <button class="active" data-section="comfy"><svg class="tiny"><use href="#i-cpu"/></svg> ComfyUI 连接</button>
           <button data-section="workflow"><svg class="tiny"><use href="#i-image"/></svg> 图片参数</button>
           <button data-section="video"><svg class="tiny"><use href="#i-video"/></svg> 视频参数</button>
+          <button data-section="audio"><svg class="tiny"><use href="#i-mic"/></svg> 音频参数</button>
           <button data-section="prompt"><svg class="tiny"><use href="#i-sparkle"/></svg> 提示词参数</button>
           <button data-section="templates"><svg class="tiny"><use href="#i-text"/></svg> 提示词模版</button>
           <button data-section="agent"><svg class="tiny"><use href="#i-sparkle"/></svg> AI Agent</button>
@@ -642,6 +644,11 @@
             <h3>视频参数</h3>
             <p class="setting-desc">图生视频工作流的基础配置：模型、帧率、采样步数与加速开关。另外最多可选 3 个普通视频 LoRA，留空即不加载；视频比例与时长在创作框里逐次设置。</p>
             <div class="workflow-accordion" id="videoAccordion"></div>
+          </section>
+          <section class="settings-panel" data-panel="audio" hidden>
+            <h3>音频参数</h3>
+            <p class="setting-desc">语音合成工作流的参数：声音设计用「音色描述」控制嗓音；声音克隆要填参考音频的逐字稿（必须与音频里说的话一致）。种子填 -1 表示每次随机，最长 token 控制一句话最长能生成多久（1500 约 1 分钟）。</p>
+            <div class="workflow-accordion" id="audioAccordion"></div>
           </section>
           <section class="settings-panel" data-panel="prompt" hidden>
             <h3>提示词参数</h3>

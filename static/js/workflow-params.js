@@ -6,6 +6,13 @@ const WorkflowParams = {
 
   async load(force = false) {
     if (this.loaded && !force) return;
+    // 首次加载要挨个问每个工作流的参数，先给个占位，别让面板空着像坏了
+    if (!this.loaded) {
+      ["#workflowAccordion", "#videoAccordion", "#audioAccordion"].forEach((selector) => {
+        const box = $(selector);
+        if (box) box.innerHTML = `<div class="wf-empty">正在读取工作流参数…</div>`;
+      });
+    }
     const all = State.workflows.length ? State.workflows : await API.listWorkflows();
     // 提示词（LLM）工作流单独放在「提示词参数」里；
     // 纯 Python 工作流（网格拼接）没有 ComfyUI 参数可配，不在这里出现
@@ -182,11 +189,26 @@ const WorkflowParams = {
     ].join("");
   },
 
+  /* 语音合成类工作流的兜底布局：工作流自己声明了 settings_fields 时不会用到这里 */
+  audioFields(values, options) {
+    return [
+      this.field("seed", "种子（-1 随机）", values.seed ?? -1, null, "number"),
+      this.field("max_new_tokens", "最长 token", values.max_new_tokens ?? 1500, null, "number"),
+      this.field("cfg_scale", "CFG", values.cfg_scale ?? 4, null, "number"),
+      this.field("temperature", "温度", values.temperature ?? 0.9, null, "number"),
+      this.field("top_k", "top_k", values.top_k ?? 50, null, "number"),
+      this.field("top_p", "top_p", values.top_p ?? 1, null, "number"),
+      this.field("repetition_penalty", "重复惩罚", values.repetition_penalty ?? 1.1, null, "number"),
+      `<p class="wf-note">种子相同、文本相同时结果可复现；音色描述与逐字稿在对应工作流里单独填写。</p>`,
+    ].join("");
+  },
+
   renderInto(box, kind) {
     if (!box) return;
     const entries = Object.entries(this.data).filter(([, values]) => (values._kind || "image") === kind);
     if (!entries.length) {
-      box.innerHTML = `<div class="wf-empty">暂无${kind === "video" ? "视频" : "图片"}工作流</div>`;
+      const label = kind === "video" ? "视频" : kind === "audio" ? "音频" : "图片";
+      box.innerHTML = `<div class="wf-empty">暂无${label}工作流</div>`;
       return;
     }
     box.innerHTML = entries.map(([id, values]) => {
@@ -199,7 +221,9 @@ const WorkflowParams = {
           ? `<p class="wf-note">该工作流只有「放大倍数」（${values._scale.min ?? 1} – ${values._scale.max ?? 10}，步长 ${values._scale.step ?? 0.1}）可调，在创作区拖动滑块即可。</p>`
           : kind === "video"
             ? this.videoFields(values, options)
-            : this.imageFields(values, options);
+            : kind === "audio"
+              ? this.audioFields(values, options)
+              : this.imageFields(values, options);
       return `
         <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}" data-kind="${kind}">
           <button class="wf-accordion-head" type="button">
@@ -242,6 +266,7 @@ const WorkflowParams = {
   render() {
     this.renderInto($("#workflowAccordion"), "image");
     this.renderInto($("#videoAccordion"), "video");
+    this.renderInto($("#audioAccordion"), "audio");
   },
 
   values() {

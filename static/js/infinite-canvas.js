@@ -656,8 +656,12 @@ const Canvas = {
         <div class="cv-node-empty">${icon("image")}<span>选中节点后在下方配置并生成</span></div></div>`;
     }
     if (node.kind === "audio") {
+      // 音频素材 / 音频生成结果：直接给个能播的播放器，不用点开预览
       return `<div class="cv-node-media" data-media="${escapeHtml(node.id)}">
-        <div class="cv-node-audio">${icon("mic")}<span>${escapeHtml(node.name)}</span></div></div>`;
+        <div class="cv-node-audio">
+          ${icon("mic")}<span>${escapeHtml(node.name)}</span>
+          <audio src="${escapeHtml(node.media)}" controls preload="metadata"></audio>
+        </div></div>`;
     }
     const size = this.mediaAspect(node);
     const style = size ? ` style="height:auto;aspect-ratio:${size.width} / ${size.height};"` : "";
@@ -1965,6 +1969,12 @@ const Canvas = {
         event.preventDefault();
       }
     });
+    // 兜底：手势期间不让浏览器拖选文字。输入框里正常选字（还没转成拖节点）时放行
+    view.addEventListener("selectstart", (event) => {
+      const inField = !!event.target.closest?.("textarea, input, [contenteditable]");
+      if (inField && !this._move) return;
+      if (this.hasGesture()) event.preventDefault();
+    });
     // 指针捕获被系统收回（切窗口 / 元素重建）：当成松手收尾
     view.addEventListener("lostpointercapture", (event) => {
       if (this.hasGesture()) this.onPointerUp(event);
@@ -2037,11 +2047,22 @@ const Canvas = {
         ox: node.x, oy: node.y,
         moved: false, pointerId: event.pointerId, items,
       };
-      // 文本区里按下先记成「待拖」：没移动就是普通点击（进入编辑），
-      // 移动超过阈值才转成拖节点，这样节点任何位置都能拖走
-      if (event.target.closest("textarea, input, [contenteditable]")) {
+      // 文本区里按下分两种情况：
+      // · 还没在编辑（刚点开画布 / 在别处操作过）→ 直接当拖节点，并 preventDefault。
+      //   不然浏览器会接管指针做原生文本选择（拖选文字），随后抛 pointercancel 打断指针流：
+      //   节点被钉在原地拖不动，画布上的文字还被拖成一片全选，看着像「整个页面被拖着走」。
+      // · 已经在这个输入框里打字 → 保留原生行为（点光标 / 拖选文字），
+      //   只有明显往外拖才转成拖节点。
+      const field = event.target.closest("textarea, input, [contenteditable]");
+      if (field && document.activeElement !== field) {
+        event.preventDefault();
+        this._move = { ...drag, field, fromField: true };
+        Works._dragging = true;
+        return;
+      }
+      if (field) {
         this._pendingDrag = drag;
-        this._dragField = event.target;
+        this._dragField = field;
         return;
       }
       this._move = drag;
@@ -2583,6 +2604,7 @@ const Canvas = {
     }
     if (this._move) {
       this.elOf(this._move.id)?.classList.remove("dragging");
+      $("#canvasView")?.classList.remove("dragging-node");
       if (this._move.moved) this.persistDragPositions(this._move.items);
       this._move = null;
     }
@@ -2692,9 +2714,21 @@ const Canvas = {
     if (this._pendingDrag) {
       const pending = this._pendingDrag;
       if (Math.abs(event.clientX - pending.sx) + Math.abs(event.clientY - pending.sy) <= 4) return;
+      // 正在这个输入框里打字、指针也还在框内：这是「拖选文字」，交给浏览器原生处理，
+      // 别抢成拖节点（否则在文本里选几个字就把节点拖走了）
+      const editing = this._dragField;
+      if (editing && document.activeElement === editing) {
+        const r = editing.getBoundingClientRect();
+        const inside = event.clientX >= r.left && event.clientX <= r.right
+          && event.clientY >= r.top && event.clientY <= r.bottom;
+        if (inside) return;
+      }
       this._pendingDrag = null;
-      // 拖节点时别顺手选中一片文字
-      try { this._dragField?.blur(); } catch { /* 已失焦 */ }
+      // 转成拖节点：先退出编辑并清掉输入框里的原生选区，
+      // 否则 textarea 的选区会跟着指针一路扩到全文（看起来就是「文字被全选」）
+      const field = this._dragField;
+      try { field?.blur(); } catch { /* 已失焦 */ }
+      try { field?.setSelectionRange?.(0, 0); } catch { /* 非文本框 */ }
       this._dragField = null;
       window.getSelection()?.removeAllRanges();
       this._move = pending;
@@ -2707,6 +2741,9 @@ const Canvas = {
         this._move.moved = true;
         this.record();   // 记下拖动前的布局，Ctrl+Z 可以回到拖动前
         this.elOf(this._move.id)?.classList.add("dragging");
+        view.classList.add("dragging-node");   // 整个画布禁选，防止拖选到别的节点文字
+        // 清掉进入拖动前残留的文字选区（比如刚在某个文字节点里拖选过）
+        window.getSelection()?.removeAllRanges();
         try { view.setPointerCapture(this._move.pointerId); } catch { /* 指针已释放 */ }
       }
       if (!this._move.moved) return;
@@ -2796,11 +2833,22 @@ const Canvas = {
     }
     if (this._move) {
       this.elOf(this._move.id)?.classList.remove("dragging");
+      view?.classList.remove("dragging-node");
       if (this._move.moved) {
         this._justMoved = this._move.id;
         clearTimeout(this._justMovedTimer);
         this._justMovedTimer = setTimeout(() => { this._justMoved = ""; }, 80);
         this.persistDragPositions(this._move.items);
+      } else if (this._move.fromField) {
+        // 没拖动，只是点了一下文字区：进入编辑。延迟一拍，等 click 里的 select()
+        // 重建完 DOM 再聚焦，否则焦点会落到被替换掉的旧元素上
+        const nid = this._move.id;
+        setTimeout(() => {
+          const area = this.elOf(nid)?.querySelector("textarea, input, [contenteditable]");
+          if (!area) return;
+          area.focus();
+          try { area.setSelectionRange(area.value.length, area.value.length); } catch { /* 非文本框 */ }
+        }, 0);
       }
       this._move = null;
     }

@@ -66,6 +66,7 @@ class Workflow:
     # 执行引擎：comfy = 提交给 ComfyUI；python = 后端自己算（没有 graph_file）
     engine = "comfy"
     needs_image = False      # 是否必须提供参考图
+    needs_audio = False      # 是否必须提供参考音频（声音克隆）
     supports_prompt = True   # 是否有提示词输入（纯放大类工作流为 False）
     scale_param = None       # 只有一个「放大倍数」滑块的工作流在这里声明 {min,max,step,default}
     images_per_task = 1      # 一个任务吃几张参考图（首尾帧工作流是 2，图片编辑最多 10）
@@ -128,6 +129,7 @@ class Workflow:
             # 纯 Python 工作流自己的专属参数（网格拼接的行/列）
             "grid": getattr(self, "grid", None),
             "needs_image": self.needs_image,
+            "needs_audio": bool(getattr(self, "needs_audio", False)),
             "supports_size": self.supports_size,
             "supports_batch": self.supports_batch,
             "images_per_task": self.images_per_task,
@@ -165,6 +167,8 @@ class Workflow:
                 result["batch"] = 1
         if self.needs_image:
             result["image"] = params.get("image")
+        if self.needs_audio:
+            result["audio"] = params.get("audio")
         return result
 
     @staticmethod
@@ -174,7 +178,8 @@ class Workflow:
             return str(raw).strip().lower() in ("1", "true", "on", "yes", "开", "开启")
         if key in ("seed", "steps", "steps_turbo", "steps_full", "largest_size",
                    "tile_x", "tile_y", "resolution", "max_resolution", "batch_size",
-                   "padding", "blocks_to_swap", "size_multiple", "grow_mask_by"):
+                   "padding", "blocks_to_swap", "size_multiple", "grow_mask_by",
+                   "max_new_tokens", "top_k", "depth_top_k"):
             try:
                 return int(float(raw))
             except (TypeError, ValueError):
@@ -186,7 +191,10 @@ class Workflow:
             except (TypeError, ValueError):
                 return None
         if key in ("cfg", "denoise", "quality", "duration", "overlap", "noise", "shift",
-                   "lora_strength", "megapixels"):
+                   "lora_strength", "megapixels",
+                   # TTS 声音参数
+                   "cfg_scale", "temperature", "top_p", "repetition_penalty",
+                   "depth_temperature", "depth_top_p"):
             try:
                 return float(raw)
             except (TypeError, ValueError):

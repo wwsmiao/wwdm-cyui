@@ -191,6 +191,10 @@ const CardMenu = {
 
   renderSide(task) {
     const hasImage = (task.images || []).length > 0;
+    // 音频作品没有画面：图片类的裁剪 / 调色 / 重绘全都不适用，只留下载与存库
+    const isAudio = (task.kind === "audio")
+      || /\.(flac|wav|mp3|m4a|ogg|opus|aac)$/i.test((task.images || [])[0] || "");
+    const canEditImage = hasImage && !isAudio;
     const videoUrl = this.videoOf(task);
     const wf = State.workflows.find((item) => item.id === task.workflow);
     const workflowName = wf?.name || (task.workflow === "local-edit" ? "本地编辑" : (task.workflow || "—"));
@@ -212,16 +216,16 @@ const CardMenu = {
       </div>
 
       ${this.group("快速编辑", [
-        this.cell("crop", "裁剪", "crop", { disabled: !hasImage }),
-        this.cell("rotate", "旋转翻转", "rotate", { disabled: !hasImage }),
-        this.cell("tone", "色调调整", "sliders", { disabled: !hasImage }),
-        this.cell("upscale", "高清放大", "expand", { disabled: !hasImage }),
+        this.cell("crop", "裁剪", "crop", { disabled: !canEditImage }),
+        this.cell("rotate", "旋转翻转", "rotate", { disabled: !canEditImage }),
+        this.cell("tone", "色调调整", "sliders", { disabled: !canEditImage }),
+        this.cell("upscale", "高清放大", "expand", { disabled: !canEditImage }),
         this.cell("last-frame", "提取尾帧", "image", { disabled: !videoUrl }),
       ])}
 
       ${this.group("画面修复", [
         this.cell("edit", "图片编辑", "edit", { tag: "待接入", placeholder: true }),
-        this.cell("inpaint", "局部重绘", "mask", { disabled: !hasImage || !this.inpaintWorkflows().length }),
+        this.cell("inpaint", "局部重绘", "mask", { disabled: !canEditImage || !this.inpaintWorkflows().length }),
       ], this.inpaintWorkflows().length ? "" : "需要局部重绘工作流")}
 
       ${this.group("更多工具", [
@@ -229,11 +233,11 @@ const CardMenu = {
         this.cell("library", "添加到资产库", "folder", { disabled: !hasImage }),
         this.cell("to-canvas", "发送到画布", "canvas", { disabled: !hasImage }),
         this.cell("prompt", "发送提示词", "send", { disabled: !prompt }),
-        this.cell("download", "下载图片", "download", { disabled: !hasImage }),
+        this.cell("download", isAudio ? "下载音频" : "下载图片", "download", { disabled: !hasImage }),
       ])}`;
 
     $("#wbSideFoot").innerHTML = `
-      <button class="wb-cta" data-act="regen">${icon("sparkle")}用同样设置再生成一张</button>
+      <button class="wb-cta" data-act="regen">${icon("sparkle")}用同样设置再生成${isAudio ? "一段" : "一张"}</button>
       <button class="wb-danger" data-act="remove">${icon("trash")}移除作品记录</button>`;
   },
 

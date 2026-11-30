@@ -43,6 +43,19 @@
   background: rgba(18,20,18,.72); backdrop-filter: blur(6px);
 }
 .play-badge svg { width: 13px; height: 13px; }
+/* 音频作品：封面区就是一块播放面板，不做成大图 */
+.work-audio {
+  display: flex; align-items: center; gap: 10px;
+  padding: 22px 14px; min-height: 96px;
+  background: linear-gradient(135deg, rgba(96,120,180,.16), rgba(28,32,30,.9));
+}
+.work-audio .audio-mark {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; color: #cfe0ff;
+  background: rgba(110,140,210,.22); border: 1px solid rgba(140,170,230,.35);
+}
+.work-audio .audio-mark svg { width: 16px; height: 16px; }
+.work-audio audio { flex: 1; min-width: 0; height: 34px; }
 .work-cover .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: #4b5048; }
 .res-badge {
   position: absolute; right: 8px; bottom: 8px; z-index: 2; padding: 3px 7px;
