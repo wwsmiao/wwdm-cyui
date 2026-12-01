@@ -7,8 +7,8 @@ const CanvasComposer = {
   _loading: false,
   _saveTimer: null,
 
-  KIND_LABEL: { image: "图片", video: "视频", prompt: "提示词" },
-  KIND_ICON: { image: "image", video: "video", prompt: "text" },
+  KIND_LABEL: { image: "图片", video: "视频", audio: "音频", prompt: "提示词" },
+  KIND_ICON: { image: "image", video: "video", audio: "mic", prompt: "text" },
   MEDIA_LABEL: { image: "图片", video: "视频", audio: "音频" },
 
   init() {
@@ -197,9 +197,12 @@ const CanvasComposer = {
     const noPrompt = this.state()?.kind !== "prompt" && wf?.supports_prompt === false;
     el.disabled = !!noPrompt;
     el.classList.toggle("is-locked", !!noPrompt);
+    const kind = this.state()?.kind;
     el.placeholder = noPrompt
       ? `${wf?.name || "当前工作流"}不需要提示词，左侧放素材即可`
-      : "描述画面，或直接连线让上游文本传入…";
+      : kind === "audio"
+        ? "写下要朗读的文字（可用 (sigh)(laughs) 这类语气标记）…"
+        : "描述画面，或直接连线让上游文本传入…";
     if (noPrompt && el.value.trim()) el.value = "";
   },
 
@@ -253,6 +256,9 @@ const CanvasComposer = {
     } else if (state.kind === "video") {
       const p = state.params || {};
       label = `视频 · ${p.video_ratio || "16:9"} · ${Number(p.quality ?? 1).toFixed(1)}MP · ${p.duration || 3}秒`;
+    } else if (state.kind === "audio") {
+      // 音频没有尺寸 / 张数，实际参数在「设置 → 音频参数」里调
+      label = wf?.needs_audio ? "音频 · 克隆参考音频" : "音频 · 设置里调参数";
     } else {
       const p = state.params || {};
       const sizeOn = wf?.supports_size !== false;
@@ -399,6 +405,21 @@ const CanvasComposer = {
       return;
     }
 
+    if (state.kind === "audio") {
+      box.innerHTML = `
+        <div class="field disabled">
+          <label>音频参数</label>
+          <p class="hint">音频没有比例 / 分辨率 / 张数。音色描述、参考音频逐字稿、CFG、温度、最长 token 等参数统一在「设置 → 音频参数」里调。</p>
+        </div>
+        <div class="field disabled">
+          <label>输出</label>
+          <p class="hint">${wf?.needs_audio
+            ? "声音克隆需要参考音频：从音频素材节点拉线到本节点，或点下方「+」添加音频。输出时长随文字长度自动决定。"
+            : "声音设计不需要参考音频，直接写要朗读的文字即可。输出时长随文字长度自动决定。"}</p>
+        </div>`;
+      return;
+    }
+
     const sizeOn = wf?.supports_size !== false;
     const batchOn = wf?.supports_batch !== false;
     const scale = wf?.scale || null;
@@ -450,7 +471,7 @@ const CanvasComposer = {
               <button class="choice ${p.video_ratio === ratio ? "active" : ""}" data-cv-vratio="${ratio}">${ratio}</button>`).join("")}
           </div>
         </div>
-        <div class="field">
+        <div class="field ${sizeOn ? "" : "disabled"}">
           <label>视频质量 <small>百万像素 0.2 – 2.0</small></label>
           <div class="range-row">
             <input id="cvQualityRange" type="range" min="0.2" max="2" step="0.1" value="${Number(p.quality ?? 1)}">
@@ -572,7 +593,11 @@ const CanvasComposer = {
       const detail = [counts.image ? `${counts.image} 图` : "", counts.video ? `${counts.video} 视频` : "",
         counts.audio ? `${counts.audio} 音频` : ""].filter(Boolean).join(" / ");
       if (detail) toast(`已添加 ${detail}`);
-    }, { allowMedia: state.kind === "prompt" || this.multiModal() });
+    }, {
+      // 音频节点要能选音频；提示词节点与多参考工作流图 / 视频 / 音频都要
+      allowMedia: state.kind === "prompt" || state.kind === "audio" || this.multiModal(),
+      kind: state.kind === "audio" ? "audio" : "all",
+    });
   },
 
   async submit() {
@@ -662,6 +687,9 @@ const CanvasComposer = {
       if (ref.kind === "prompt") return true;
       const kind = ref.kind || "image";
       if (needsAudio && !wf.needs_image) return kind === "audio";
+      // 文生视频 / 文生图不吃素材：上游接了图也不要去 prepareRefs（否则会白白往 ComfyUI 传一遍）
+      // image_optional 的工作流例外：有图就走图生视频
+      if (!wf.needs_image && !wf.image_optional && !multiModal) return false;
       return multiModal ? true : kind === "image";
     });
     // 按类型分别卡上限（图 9 / 视频 3 / 音频 3）
@@ -715,7 +743,7 @@ const CanvasComposer = {
         ? Math.max(1, prepared.length)
         : Math.max(1, Number(wf.images_per_task) || 1);
       const jobs = [];
-      if ((wf.needs_image || needsAudio) && prepared.length) {
+      if ((wf.needs_image || needsAudio || wf.image_optional) && prepared.length) {
         for (let i = 0; i < prepared.length; i += per) jobs.push(prepared.slice(i, i + per));
       } else {
         jobs.push(null);

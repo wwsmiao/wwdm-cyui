@@ -129,6 +129,8 @@ class Workflow:
             # 纯 Python 工作流自己的专属参数（网格拼接的行/列）
             "grid": getattr(self, "grid", None),
             "needs_image": self.needs_image,
+            # 参考图可选：有图走图生视频、没图就是纯文生（Wan 2.2 TI2V 这种）
+            "image_optional": bool(getattr(self, "image_optional", False)),
             "needs_audio": bool(getattr(self, "needs_audio", False)),
             "supports_size": self.supports_size,
             "supports_batch": self.supports_batch,
@@ -179,7 +181,8 @@ class Workflow:
         if key in ("seed", "steps", "steps_turbo", "steps_full", "largest_size",
                    "tile_x", "tile_y", "resolution", "max_resolution", "batch_size",
                    "padding", "blocks_to_swap", "size_multiple", "grow_mask_by",
-                   "max_new_tokens", "top_k", "depth_top_k"):
+                   "max_new_tokens", "top_k", "depth_top_k", "resolution_steps",
+                   "width", "height"):
             try:
                 return int(float(raw))
             except (TypeError, ValueError):
@@ -191,7 +194,8 @@ class Workflow:
             except (TypeError, ValueError):
                 return None
         if key in ("cfg", "denoise", "quality", "duration", "overlap", "noise", "shift",
-                   "lora_strength", "megapixels",
+                   "lora_strength", "megapixels", "turbo_strength",
+                   "shift_video", "shift_audio",
                    # TTS 声音参数
                    "cfg_scale", "temperature", "top_p", "repetition_penalty",
                    "depth_temperature", "depth_top_p"):

@@ -9,7 +9,7 @@
 ## 功能
 
 - **三种视图**：卡片流（浏览作品）、无限画布（节点连线创作）、文本（提示词模式），切换不丢输入
-- **工作流接入**：Qwen-Image 2.1 文生图 / 文生图 LoRA / 图生图（LoRA）/ 图片编辑 / 局部重绘、Breeze TTS 2 声音设计 / 声音克隆（音频）、MiniMax H3 首帧 / 尾帧 / 首尾帧 / 多参考生视频、Z-Image Turbo 文生图与图生图、TTP + SeedVR2 高清放大、SD1.5 局部重绘
+- **工作流接入**：Qwen-Image 2.1 文生图 / 文生图 LoRA / 图生图（LoRA）/ 图片编辑 / Turbo 图片编辑 / 局部重绘、Breeze TTS 2 声音设计 / 声音克隆（音频）、Krea2 Turbo 文生图、MiniMax H3 文生 / 首帧 / 尾帧 / 首尾帧 / 多参考生视频、FastH3 首帧 / Omni 多参考生视频（8 步蒸馏）、Wan 2.2 5B 文生/图生视频、Z-Image Turbo 文生图与图生图、TTP + SeedVR2 高清放大、SD1.5 局部重绘
 - **音频生成**：图片 / 视频 / 音频 / 提示词四种生成类型；声音设计用音色描述控制嗓音，声音克隆给一段参考音频 + 逐字稿即可复刻音色，成品是可直接播放的音频作品
 - **局部重绘**：作品卡片或画布节点上涂遮罩，只重画选中区域；弹窗里可临时改负面提示词、重绘幅度、遮罩外扩
 - **纯 Python 工作流**：网格拼接（多图按 a×b 原画质拼接）、视频尾帧提取（取视频最后一帧存成新图片），都不走 ComfyUI
@@ -71,6 +71,9 @@ python app.py
 - Qwen-Image 2.1：<https://modelscope.cn/models/Comfy-Org/Qwen-Image-2.1>
 - Qwen3-VL 文本编码器：<https://modelscope.cn/models/Comfy-Org/Qwen3-VL>
 - MiniMax H3：<https://modelscope.cn/models/Comfy-Org/MiniMax-H3>
+- FastH3 Omni（8 步蒸馏版，多参考）：<https://huggingface.co/FastVideo/FastH3-Omni-Comfy>
+- FastH3 8step V2（8 步蒸馏版，首帧）：<https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy>
+- Wan 2.2（TI2V 5B 与 VAE，ComfyUI 重打包）：<https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged>
 - Z-Image Turbo：<https://modelscope.cn/models/Comfy-Org/z_image_turbo>
 - Gemma 4：<https://modelscope.cn/models/Comfy-Org/gemma-4>
 - Qwen-Image 2.1 Viggle Turbo LoRA：<https://modelscope.cn/models/Viggle/Qwen-Image-2.1-viggle-turbo>

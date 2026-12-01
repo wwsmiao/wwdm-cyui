@@ -1,0 +1,332 @@
+{
+ "461": {
+  "inputs": {
+   "filename_prefix": "Qwen_image_2.1",
+   "format": "png",
+   "format.bit_depth": "8-bit",
+   "format.input_color_space": "sRGB",
+   "format.channels": "auto",
+   "images": [
+    "512",
+    0
+   ]
+  },
+  "class_type": "SaveImageAdvanced",
+  "_meta": {
+   "title": "保存图像（高级）"
+  }
+ },
+ "508": {
+  "inputs": {
+   "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  },
+  "class_type": "UNETLoader",
+  "_meta": {
+   "title": "UNet加载器"
+  }
+ },
+ "509": {
+  "inputs": {
+   "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+   "type": "qwen_image",
+   "device": "default"
+  },
+  "class_type": "CLIPLoader",
+  "_meta": {
+   "title": "加载CLIP"
+  }
+ },
+ "510": {
+  "inputs": {
+   "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+  },
+  "class_type": "VAELoader",
+  "_meta": {
+   "title": "加载VAE"
+  }
+ },
+ "511": {
+  "inputs": {
+   "width": 1024,
+   "height": 1024,
+   "batch_size": 1
+  },
+  "class_type": "EmptyLatentImage",
+  "_meta": {
+   "title": "空Latent图像"
+  }
+ },
+ "512": {
+  "inputs": {
+   "samples": [
+    "525",
+    0
+   ],
+   "vae": [
+    "510",
+    0
+   ]
+  },
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "VAE解码"
+  }
+ },
+ "513": {
+  "inputs": {
+   "switch": false,
+   "on_false": [
+    "515",
+    2
+   ],
+   "on_true": [
+    "511",
+    0
+   ]
+  },
+  "class_type": "ComfySwitchNode",
+  "_meta": {
+   "title": "切换"
+  }
+ },
+ "514": {
+  "inputs": {
+   "device": "auto",
+   "dtype": "default",
+   "model": [
+    "508",
+    0
+   ]
+  },
+  "class_type": "QwenImage21Cache",
+  "_meta": {
+   "title": "Qwen Image 2.1 缓存"
+  }
+ },
+ "515": {
+  "inputs": {
+   "prompt": "",
+   "negative_prompt": "",
+   "resolution": 0,
+   "clip": [
+    "509",
+    0
+   ],
+   "images.image_1": [
+    "527",
+    0
+   ],
+   "images.image_2": [
+    "528",
+    0
+   ],
+   "images.image_3": [
+    "529",
+    0
+   ],
+   "images.image_4": [
+    "530",
+    0
+   ],
+   "images.image_5": [
+    "531",
+    0
+   ],
+   "images.image_6": [
+    "536",
+    0
+   ],
+   "images.image_7": [
+    "532",
+    0
+   ],
+   "images.image_8": [
+    "533",
+    0
+   ],
+   "images.image_9": [
+    "534",
+    0
+   ],
+   "images.image_10": [
+    "535",
+    0
+   ],
+   "vae": [
+    "510",
+    0
+   ]
+  },
+  "class_type": "TextEncodeQwenImage21",
+  "_meta": {
+   "title": "文本编码 Qwen Image 2.1"
+  }
+ },
+ "522": {
+  "inputs": {
+   "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+  },
+  "class_type": "ManualSigmas",
+  "_meta": {
+   "title": "Manual Sigmas (Qwen-Image-2.1-Turbo 8-step schedule)"
+  }
+ },
+ "523": {
+  "inputs": {
+   "sampler_name": "euler"
+  },
+  "class_type": "KSamplerSelect",
+  "_meta": {
+   "title": "KSampler Select (euler)"
+  }
+ },
+ "524": {
+  "inputs": {
+   "noise_seed": 891836227295375
+  },
+  "class_type": "RandomNoise",
+  "_meta": {
+   "title": "Random Noise"
+  }
+ },
+ "525": {
+  "inputs": {
+   "noise": [
+    "524",
+    0
+   ],
+   "guider": [
+    "526",
+    0
+   ],
+   "sampler": [
+    "523",
+    0
+   ],
+   "sigmas": [
+    "522",
+    0
+   ],
+   "latent_image": [
+    "513",
+    0
+   ]
+  },
+  "class_type": "SamplerCustomAdvanced",
+  "_meta": {
+   "title": "Sampler Custom Advanced"
+  }
+ },
+ "526": {
+  "inputs": {
+   "cfg": 1,
+   "model": [
+    "514",
+    0
+   ],
+   "positive": [
+    "515",
+    0
+   ],
+   "negative": [
+    "515",
+    1
+   ]
+  },
+  "class_type": "CFGGuider",
+  "_meta": {
+   "title": "CFG引导器"
+  }
+ },
+ "527": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "528": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "529": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "530": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "531": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "532": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "533": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "534": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "535": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ },
+ "536": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "加载图像"
+  }
+ }
+}

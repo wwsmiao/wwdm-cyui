@@ -77,6 +77,17 @@ class UploadIndex:
 
         self.store.update(edit)
 
+    def prune(self, project_id: str, prefix: str, keep: set) -> None:
+        """按前缀清理索引：keep 里没有的记录删掉（磁盘上已经不存在的文件）。"""
+        def edit(db):
+            rows = (db.get("uploads") or {}).get(project_id) or []
+            rows[:] = [
+                row for row in rows
+                if not str(row.get("name") or "").startswith(prefix) or row.get("name") in keep
+            ]
+
+        self.store.update(edit)
+
     def for_project(self, project_id: str) -> list:
         rows = self.store.read()["uploads"].get(project_id) or []
         return sorted(rows, key=lambda row: row.get("mtime") or 0, reverse=True)
@@ -129,14 +140,16 @@ class ComfyFiles:
         if not self.is_local():
             # 远程实例：本地目录与本机进程都没有意义，全部走 HTTP 接口
             return None
+        if self._root is None or not self._root.is_dir():
+            self._root = self._detect_root()
         configured = str(self.settings().get("comfy_dir") or "").strip()
         if configured:
             path = Path(configured)
-            if (path / "input").is_dir() or (path / "output").is_dir():
+            usable = (path / "input").is_dir() or (path / "output").is_dir()
+            # 配置目录和真正在跑的实例不是同一份时以实例为准：
+            # 上传走 HTTP，文件落在实例目录里，按配置目录去扫就会「刚上传完却看不到」
+            if usable and (not self._root or path.resolve() == self._root.resolve()):
                 return path
-        if self._root and self._root.is_dir():
-            return self._root
-        self._root = self._detect_root()
         return self._root
 
     def folder(self, source: str) -> Path | None:
@@ -240,12 +253,14 @@ class ComfyFiles:
         folder = self.folder("input")
         if folder:
             target = folder / REF_ROOT / project_id
-            if target.is_dir():
-                rows = self.scan(target, target, "input", prefix=prefix)
-                for row in rows:
-                    # 本机模式时把扫描结果回填进索引，切到远程实例后「本项目」页签仍有数据
-                    self.uploads.add(project_id, prefix + row["name"], row["kind"], row["size"])
-                return rows
+            rows = self.scan(target, target, "input", prefix=prefix) if target.is_dir() else []
+            for row in rows:
+                # 本机模式时把扫描结果回填进索引，切到远程实例后「本项目」页签仍有数据
+                self.uploads.add(project_id, prefix + row["name"], row["kind"], row["size"])
+            # 本地实例以磁盘为准：目录里已经不存在的记录顺手清掉，
+            # 否则手工删过文件之后，图库里会留着点不开、也删不掉的幽灵素材
+            self.uploads.prune(project_id, prefix, {prefix + row["name"] for row in rows})
+            return rows
 
         rows = []
         for row in self.uploads.for_project(project_id):
@@ -415,21 +430,47 @@ class ComfyFiles:
     def _kind_of_name(name: str) -> str:
         return MEDIA_KINDS.get(Path(str(name).replace("\\", "/")).suffix.lower(), "image")
 
-    def delete_file(self, source: str, name: str) -> bool:
+    def delete_file(self, source: str, name: str, project_id: str = "") -> bool:
         """删除 ComfyUI 输入/输出目录里的文件（远程实例没有本地目录，不支持）。"""
         folder = self.folder(source)
         if not folder:
             raise ComfyError("远程 ComfyUI 不支持删除文件，请到 ComfyUI 的输入/输出目录手动清理")
-        target = self._local_path(source, name)
-        if not target:
-            raise ComfyError("文件不存在或路径不合法")
-        try:
-            target.unlink()
-        except OSError as exc:
-            raise ComfyError(f"删除失败：{exc}") from exc
-        if source != "output":
-            self.uploads.remove(str(name))
+        clean = str(name).replace("\\", "/")
+        parts = [part for part in clean.split("/") if part]
+        root = folder.resolve()
+        target = folder.joinpath(*parts).resolve() if parts else root
+        if root not in target.parents:
+            raise ComfyError("路径不合法")
+        if not target.is_file():
+            # 兼容只传文件名的情况（本项目上传的素材实际在 input/wwdm_ref/<项目>/ 下）：
+            # 找到唯一对应文件就按它删，否则维持幂等，顺手清掉索引里的残留记录
+            alt = self._resolve_upload(folder, clean, project_id, source)
+            if alt is not None:
+                target = alt
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError as exc:
+                raise ComfyError(f"删除失败：{exc}") from exc
+            clean = target.relative_to(root).as_posix()
+        # 文件本来就不在了也算删成功：顺手把索引里的残留记录清掉，
+        # 不然图库里会一直挂着一条点不开、也删不掉的幽灵素材
+        self.uploads.remove(clean)
         return True
+
+    @staticmethod
+    def _resolve_upload(folder: Path, clean: str, project_id: str = "", source: str = "input") -> Path | None:
+        """把裸文件名补成 wwdm_ref 下的完整路径；多个项目重名时不敢猜，返回 None。"""
+        if source == "output" or "/" in clean or clean.startswith(f"{REF_ROOT}/"):
+            return None
+        base = folder / REF_ROOT
+        if not base.is_dir():
+            return None
+        if project_id:
+            candidate = base / project_id / clean
+            return candidate if candidate.is_file() else None
+        matches = [path for path in base.glob(f"*/{clean}") if path.is_file()]
+        return matches[0] if len(matches) == 1 else None
 
     def prepare_reference(self, source: str, name: str, project_id: str = "") -> str:
         """返回可直接写进 LoadImage / LoadVideo / LoadAudio 的名字。"""

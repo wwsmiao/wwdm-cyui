@@ -66,13 +66,16 @@ class WorkflowManager:
         if path:
             try:
                 node_id, section, field = path
-                return nodes[node_id][section][field]
+                value = nodes[node_id][section][field]
+                # 这个字段也可能接的是别的节点（列表 = 连线），那种情况不算默认负面词
+                if isinstance(value, str):
+                    return value
             except (KeyError, TypeError, ValueError):
                 pass
         for node in nodes.values():
             if node.get("class_type") == "CLIPTextEncode":
                 text = node.get("inputs", {}).get("text", "")
-                if "low quality" in text.lower():
+                if isinstance(text, str) and "low quality" in text.lower():
                     return text
         return ""
 

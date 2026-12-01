@@ -184,8 +184,12 @@ def comfy_delete():
     name = str(data.get("name") or "").strip()
     if not name:
         return jsonify({"error": "缺少文件名"}), 400
+    # 只传文件名时给个默认项目，好把 wwdm_ref/<项目>/<文件名> 补全
+    project_id = str(data.get("project_id") or "").strip()
+    if not project_id and source == "input" and "/" not in name.replace("\\", "/"):
+        project_id = services()["projects"].active()["id"]
     try:
-        services()["files"].delete_file(source, name)
+        services()["files"].delete_file(source, name, project_id)
     except ComfyError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"ok": True})

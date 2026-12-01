@@ -165,6 +165,16 @@ const AssetLib = {
     }
   },
 
+  /* 删除 ComfyUI 文件必须用带前缀的完整相对路径：
+     本项目上传的素材落在 input/wwdm_ref/<项目>/ 下，item.name 只是显示用的文件名，
+     直接拿 name 去删会指向 input 根目录，文件本来就不在那儿，
+     后端又是幂等删除（找不到也算成功），于是表现成「点了删除但文件还在」 */
+  fileRefOf(item) {
+    const ref = item?.ref;
+    if (ref && (ref.source === "input" || ref.source === "output") && ref.name) return ref;
+    return { source: item?.source || "input", name: item?.name || "" };
+  },
+
   // ---------- 右键菜单 ----------
   openFolderMenu(name, x, y) {
     this._menu = { type: "folder", name };
@@ -323,13 +333,14 @@ const AssetLib = {
       }
       if (action === "remove-task") return this.deleteProjectItem(item);
       if (action === "remove-file") {
+        const ref = this.fileRefOf(item);
         const ok = await Dialog.confirm({
           title: "删除文件",
-          message: `从 ComfyUI 的${item.source === "output" ? "输出" : "输入"}目录删除「${item.name}」？`,
+          message: `从 ComfyUI 的${ref.source === "output" ? "输出" : "输入"}目录删除「${item.name}」？`,
         });
         if (!ok) return;
         try {
-          await API.comfyDelete(item.source, item.name);
+          await API.comfyDelete(ref.source, ref.name);
           toast("已删除文件");
           this.refreshViews();
         } catch (error) {
@@ -422,7 +433,8 @@ const AssetLib = {
     }
     for (const item of comfyItems) {
       try {
-        await API.comfyDelete(item.source, item.name);
+        const ref = this.fileRefOf(item);
+        await API.comfyDelete(ref.source, ref.name);
         stat.comfy += 1;
       } catch (error) { failed.push(`${item.name}: ${error.message}`); }
     }

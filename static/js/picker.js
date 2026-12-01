@@ -350,6 +350,15 @@ const Picker = {
       (count > 8 ? `<span class="picker-chosen-more">+${count - 8}</span>` : "");
   },
 
+  /* 素材 → 导入用的引用。本项目素材的 name 是相对名，必须拼上前缀
+     （wwdm_ref/<项目>/），否则后端会去 ComfyUI input 根目录找，找不到就导入失败 */
+  refOf(item) {
+    if (item?.ref) return item.ref;
+    const prefix = String(item?.prefix || "");
+    const name = String(item?.name || "");
+    return { source: item?.source || "input", name: name.startsWith(prefix) ? name : prefix + name };
+  },
+
   async confirm() {
     const picked = [...this.selected.values()];
     if (!picked.length) return;
@@ -357,7 +366,7 @@ const Picker = {
     btn.disabled = true;
     btn.textContent = "处理中…";
     try {
-      const payload = picked.map((item) => item.ref || { source: item.source, name: item.name });
+      const payload = picked.map((item) => this.refOf(item));
       const result = await API.importReferences(payload);
       const items = (result.items || []).map((item, index) => ({
         name: item.name,
@@ -366,7 +375,7 @@ const Picker = {
         origin: picked[index]?.name || item.origin || item.name,
         // 画布素材节点需要原图地址和导入引用，创作框会忽略这三个字段
         url: picked[index]?.url || "",
-        ref: picked[index]?.ref || { source: item.source, name: item.name },
+        ref: this.refOf(picked[index]) || { source: item.source, name: item.name },
         width: Number(picked[index]?.width) || 0,
         height: Number(picked[index]?.height) || 0,
         taskId: picked[index]?.task_id || picked[index]?.taskId || "",

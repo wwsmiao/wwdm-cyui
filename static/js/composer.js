@@ -233,8 +233,17 @@ const Composer = {
       } else if (noPrompt) {
         text = `「${wf.name}」不需要提示词，只用参考图；已经写的文字会保留。`;
       }
+    } else if (wf.image_optional) {
+      // 参考图可选的工作流：说清楚「有图 / 没图」分别是什么结果
+      const images = State.references.filter((ref) => (ref.kind || "image") === "image");
+      text = images.length
+        ? `参考图：${images[0].origin || images[0].name}（作为首帧，这次走图生视频）。`
+        : `「${wf.name}」不选参考图就是文生视频；想从一张图动起来，就把图加到左侧「参考图」（当作首帧）。`;
     } else if (refs) {
-      text = `「${wf.name}」是文生图，不会用到已选的 ${refs} 个素材（素材会保留，切回图生图即可使用）。`;
+      // 视频工作流里有文生视频，文案不要再写死「文生图」
+      const selfKind = kind === "video" ? "文生视频" : "文生图";
+      const backKind = kind === "video" ? "图生视频" : "图生图";
+      text = `「${wf.name}」是${selfKind}，不会用到已选的 ${refs} 个素材（素材会保留，切回${backKind}即可使用）。`;
     }
     box.textContent = text;
     box.hidden = !text;
@@ -339,8 +348,20 @@ const Composer = {
     const list = this.workflowsFor(type);
     const current = this.currentWorkflow();
     if (!current.id || this.kindOf(current) !== type) {
+      // 视频工作流有「首帧/多参考（要参考图）」和「文生视频（不要）」两类：
+      // 按当前有没有参考图挑默认，别一上来就选个必然报「缺少参考素材」的
+      const hasImage = State.references.some((ref) => (ref.kind || "image") === "image");
+      const prefer = type === "video"
+        ? (wf) => !!wf.needs_image === hasImage
+        : () => true;
+      // 视频 + 已有参考图：固定优先「首帧生视频」，别让新接进来的工作流抢默认
+      const videoFirst = type === "video" && hasImage
+        ? list.find((wf) => wf.id === "minimax-h3-首帧生视频")
+        : null;
       // 记住的选择优先；没有就从第一个「正常」工作流开始（网格拼接这种专用工具不当默认）
       const target = list.find((wf) => wf.id === this._remember[type])
+        || videoFirst
+        || list.find((wf) => wf.engine !== "python" && prefer(wf))
         || list.find((wf) => wf.engine !== "python")
         || list[0];
       if (target) this.setWorkflow(target.id);
@@ -422,6 +443,8 @@ const Composer = {
     $("#resField").classList.toggle("disabled", !sizeOn);
     $("#batchField").classList.toggle("disabled", !batchOn);
     $("#videoRatioField").classList.toggle("disabled", !sizeOn);
+    // 尺寸不跟工作流走的（比如 FastH3 首帧：比例/像素预算由参考图 + 设置决定）别再让质量滑杆假装能调
+    $("#qualityField").classList.toggle("disabled", !sizeOn);
     $("#qualityRange").value = p.quality;
     $("#qualityValue").textContent = Number(p.quality).toFixed(1);
     $("#qualityRange").style.setProperty("--fill", `${((p.quality - 0.2) / 1.8) * 100}%`);
@@ -772,7 +795,10 @@ const Composer = {
       }));
       if (!picked.length) throw new Error("上传没有返回素材");
       if (from === "picker" && !$("#pickerModal").hidden) {
-        // 弹窗里上传完直接回列表，让用户在缩略图里确认
+        // 上传的文件落在 input/wwdm_ref/<项目>/，只有「本项目」页签能看到
+        // （「全部」页签扫目录时会排除 wwdm_ref），所以切过去再刷新列表
+        Picker.scope = "project";
+        Picker.markScope?.();
         await Picker.load();
         toast(`已上传 ${picked.length} 个素材，可在「本项目」里查看`);
       } else {
@@ -1012,7 +1038,9 @@ const Composer = {
     // 多参考素材（图 + 视频 + 音频一起进同一个任务）只在这种工作流里出现
     const multiModal = limits.videos != null || limits.audios != null;
     const needsAudio = !!workflow.needs_audio;
-    let refs = (workflow.needs_image || needsAudio) ? State.references : [];
+    // image_optional 的工作流（Wan 2.2 TI2V）有图走图生视频、没图就是文生，
+    // 不能按 needs_image=false 把已选参考图丢掉
+    let refs = (workflow.needs_image || needsAudio || workflow.image_optional) ? State.references : [];
     if (needsAudio && !workflow.needs_image) {
       // 声音克隆只认参考音频，而且一次只用第一段
       refs = refs.filter((ref) => (ref.kind || "image") === "audio").slice(0, 1);

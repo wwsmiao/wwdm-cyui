@@ -111,6 +111,23 @@ CATALOG = [
     {"prefixes": ("minimax_h3_ref2v_turbo", "minimax_h3_fl2v_turbo"),
      "folder": "loras", "repo": MS + "Comfy-Org/MiniMax-H3",
      "note": "MiniMax 加速 LoRA（参考生视频 4 步 / 首尾帧 8 步），设置里可关"},
+    # Wan 2.2 TI2V（5B，文生 / 图生共用一条图）
+    {"prefixes": ("wan2.2_ti2v_5B",),
+     "folder": "diffusion_models", "repo": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+     "note": "Wan2.2 TI2V 5B（fp16 约 10G），720p / 24fps，文生视频与图生视频共用"},
+    {"prefixes": ("umt5_xxl_fp8",),
+     "folder": "text_encoders", "repo": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+     "note": "Wan 系列文本编码器 umt5-xxl（fp8_scaled 省显存）"},
+    {"prefixes": ("wan2.2_vae",),
+     "folder": "vae", "repo": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+     "note": "Wan2.2 专用 VAE；和 wan_2.1_vae 不通用，别混用"},
+    # FastH3 Omni（MiniMax H3 的 8 步蒸馏版，只有 HuggingFace 有 ComfyUI 权重）
+    {"prefixes": ("fasth3_omniref",),
+     "folder": "diffusion_models", "repo": "https://huggingface.co/FastVideo/FastH3-Omni-Comfy",
+     "note": "8 步蒸馏版；int8_convrot 约 22G、bf16 约 44G，配 qwen3vl_32b_minimax_h3 文本编码器 + minimax_h3 两个 VAE"},
+    {"prefixes": ("fastvideo_fasth3_8step",),
+     "folder": "diffusion_models", "repo": "https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy",
+     "note": "8 步蒸馏版（首帧生视频）；int8_convrot 约 22G、bf16 约 44G，同样配 qwen3vl_32b_minimax_h3 + minimax_h3 两个 VAE"},
     # Qwen-Image 2.1 Viggle 加速
     {"prefixes": ("Qwen-Image-2.1-viggle-turbo",),
      "folder": "loras", "repo": MS + "Viggle/Qwen-Image-2.1-viggle-turbo",

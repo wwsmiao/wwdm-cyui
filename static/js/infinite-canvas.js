@@ -134,7 +134,7 @@ const Canvas = {
 
   labelOf(kind, type) {
     if (type === "asset") return { image: "参考图片", video: "参考视频", audio: "参考音频" }[kind] || "参考素材";
-    if (type === "gen") return { image: "图片", video: "视频", prompt: "提示词" }[kind] || "生成";
+    if (type === "gen") return { image: "图片", video: "视频", audio: "音频", prompt: "提示词" }[kind] || "生成";
     return { image: "图片", video: "视频", audio: "音频" }[kind] || "作品";
   },
 
@@ -911,17 +911,22 @@ const Canvas = {
     const list = (State.workflows || []).filter(
       (wf) => (wf.kind || "image") === type && wf.category !== "inpaint" && wf.category !== "tool"
         && wf.available !== false);
-    // 图片节点：有上游素材优先图生图，没有素材（如提示词节点下游）用文生图
-    const fits = (wf) => (kind !== "image" ? true : !!wf.needs_image === !!hasMedia);
+    // 有上游素材优先要图的工作流（图生图 / 首帧生视频），没有素材用文生类（文生图 / 文生视频）
+    const fits = (wf) => (kind === "prompt" ? true : !!wf.needs_image === !!hasMedia);
     // 纯放大类（scale）工作流不当默认，避免新节点一接图就变成放大；
     // 纯 Python 的网格拼接也是专用工具，只有它是唯一选择时才当默认
     const match = (wf) => !wf.scale && wf.engine !== "python" && fits(wf);
     const saved = localStorage.getItem(`wwdm-cv-workflow-${kind}`);
     // 提示词节点优先本地 ComfyUI 的 LLM 工作流，没配置 API Key 时也不会一上来就失败
     const preferred = ["llm-qwen3vl-提示词", "llm-gemma4-提示词"];
+    // 视频节点固定优先「首帧生视频」：新接进来的工作流（FastH3 多参考等）不该抢默认，
+    // 想用别的在节点参数里手动选一次，之后会记住
+    const videoFirst = kind === "video" && hasMedia
+      ? list.find((wf) => wf.id === "minimax-h3-首帧生视频" && fits(wf))
+      : null;
     const fallback = kind === "prompt"
       ? preferred.map((id) => list.find((wf) => wf.id === id)).find(Boolean) || list[0]
-      : list.find(match) || list.find(fits) || list[0];
+      : videoFirst || list.find(match) || list.find(fits) || list[0];
     // 用户手动选过（记在本地）就尊重手动选择，放大工作流也一样
     const remembered = list.find((wf) => wf.id === saved && fits(wf));
     return (remembered || fallback)?.id || "";
@@ -1176,8 +1181,17 @@ const Canvas = {
     const node = this.byId(id);
     if (!node) return;
     const refs = this.refsOf(id);
-    const hasImage = refs.some((ref) => (ref.kind || "image") === "image");
-    const kind = node.type === "text" || hasImage ? "image" : "prompt";
+    const kinds = new Set(refs.map((ref) => ref.kind || "image"));
+    // 按上游素材类型决定新节点类型：图 > 音频 > 视频；文本节点默认建图片节点
+    const kind = node.type === "text"
+      ? "image"
+      : kinds.has("image")
+        ? "image"
+        : kinds.has("audio")
+          ? "audio"
+          : kinds.has("video")
+            ? "video"
+            : "prompt";
     this.createGenNode(kind, { near: id, fromIds: [id] });
   },
 
