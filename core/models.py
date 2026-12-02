@@ -30,8 +30,25 @@ MODEL_FIELDS = {
     "clip_vision_name": "clip_vision",
 }
 
-# 这些种类缺了就一定跑不起来；lora 缺失可以摘掉
+# 这些种类的模型缺了就一定跑不起来；lora 缺失可以摘掉
 REQUIRED_KINDS = ("ckpt", "unet", "clip", "vae", "upscale", "controlnet", "clip_vision")
+
+# 少数加载节点的字段名不叫 *_name（SeedVR2 用的是 model），按节点前缀认
+MODEL_LOADER_PREFIXES = ("SeedVR2Load",)
+
+
+def field_kind(cls: str, field: str) -> str:
+    """输入字段 → 模型种类；不是模型字段返回空串。
+
+    兼容字段名不规范的加载节点：SeedVR2LoadDiTModel.model / SeedVR2LoadVAEModel.model
+    这类也算模型名，否则换机器后它们对不上号、设置里也不会给出本机候选。
+    """
+    kind = MODEL_FIELDS.get(field)
+    if kind:
+        return kind
+    if field == "model" and str(cls or "").startswith(MODEL_LOADER_PREFIXES):
+        return "upscale"
+    return ""
 
 # 各类模型对应的「查询入口」：拿当前实例的可选清单用
 KIND_SOURCES = {

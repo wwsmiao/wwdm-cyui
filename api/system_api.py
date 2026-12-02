@@ -22,9 +22,10 @@ def comfy_status():
         data = {"online": True, **svc["comfy"].status()}
     except ComfyError as exc:
         return jsonify({"online": False, "error": str(exc)}), 503
-    # 当前实例的能力：节点数 + 跑不起来的工作流（远程实例缺节点 / 缺模型时看这里）
+    # 当前实例的能力：节点数 + 跑不起来的工作流（远程实例缺节点时看这里）
     try:
-        data["instance"] = svc["instance"].summary(svc["workflows"].all())
+        from api.generate_api import _saved_params
+        data["instance"] = svc["instance"].summary(svc["workflows"].all(), _saved_params(svc))
     except Exception:
         data["instance"] = {}
     return jsonify(data)

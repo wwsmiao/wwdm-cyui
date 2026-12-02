@@ -8,7 +8,7 @@ from pathlib import Path
 from config import DEFAULT_PARAMS, OUTPUT_DIR
 from core.comfy import ComfyError
 from core.log import task_cancelled, task_done, task_failed, task_start
-from core.models import resolve
+from core.models import field_kind, resolve
 from core.naming import output_name
 from core.workflows import resolve_params_size
 
@@ -147,42 +147,86 @@ class TaskManager:
         return (getattr(wf, "name", "") or workflow_id or "未知工作流")
 
     # ---------- 实例适配 ----------
+    @staticmethod
+    def _options_for(instance, cls: str, field: str, kind: str) -> list:
+        """优先问这个加载节点自己的候选项（SeedVR2 这类不是从 unet/clip/vae 里选的）。"""
+        if cls:
+            try:
+                options = instance.model_options(cls, field)
+                if options:
+                    return options
+            except Exception:
+                pass
+        try:
+            return instance.options_of(kind)
+        except Exception:
+            return []
+
     def _fit_to_instance(self, workflow_id: str, params: dict) -> tuple:
         """把设置里的模型名 / LoRA 名对到当前 ComfyUI 实例上。
 
         本地 ↔ 远程来回切换时，同一个模型的文件名常常不同（量化后缀、子目录前缀、
-        大小写），这里能映射的就换成实例里的名字；实例里确实没有的 LoRA 直接置空
-        （节点会被整段摘掉），并给任务带一条提示。
+        大小写）。这里按工作流自己的 param_map 找出所有模型字段（unet / clip / vae /
+        audio_vae / 放大模型 …），能映射的就换成实例里的名字；设置里没存过的字段用图
+        里写死的值兜底，所以「刚从别的机器拷过来」也能直接跑。实例里确实没有的 LoRA
+        直接置空（节点会被整段摘掉），并给任务带一条提示。
         """
         instance = getattr(self, "instance", None)
-        if instance is None or not params:
-            return params, []
-        out = dict(params)
+        if instance is None:
+            return dict(params or {}), []
+        out = dict(params or {})
         warnings = []
-        for key, kind in (("ckpt", "ckpt"), ("unet", "unet"), ("clip", "clip"), ("vae", "vae")):
+        wf = self.workflows.get_workflow(workflow_id)
+        if wf is None:
+            return out, warnings
+        try:
+            nodes = wf.nodes_of(wf.graph() or {})
+        except Exception:
+            nodes = {}
+
+        # 1) param_map 里的模型字段
+        for key, path in (getattr(wf, "param_map", {}) or {}).items():
+            try:
+                node_id, _section, field = path
+            except (TypeError, ValueError):
+                continue
+            cls = (nodes.get(node_id) or {}).get("class_type") or ""
+            kind = field_kind(cls, field)
+            if not kind or kind == "lora":
+                continue              # LoRA 单独处理（缺了可以摘掉）
             value = out.get(key)
             if not value:
+                # 没在设置里选过：用图里的值，换机器后同样需要对齐
+                value = ((nodes.get(node_id) or {}).get("inputs") or {}).get(field)
+            if not value or not isinstance(value, str):
                 continue
-            options = instance.options_of(kind)
+            options = self._options_for(instance, cls, field, kind)
             if not options:
-                continue          # 实例连不上或没有这个节点，留给提交时报错
+                continue              # 实例连不上或没有这个节点，留给提交时报错
             fixed = resolve(kind, value, options)
-            if fixed:
+            if fixed and str(fixed) != str(value):
                 out[key] = fixed
+
+        # 2) LoRA 槽位：设置里选过的 + 图里沿用的内置 LoRA 一起对齐
         lora_options = instance.options_of("lora")
-        if lora_options:
-            index = 1
-            while f"lora_{index}" in out or f"lora_{index}_strength" in out:
-                name = str(out.get(f"lora_{index}") or "").strip()
-                if name:
-                    fixed = resolve("lora", name, lora_options)
-                    if fixed:
-                        out[f"lora_{index}"] = fixed
-                    else:
-                        out[f"lora_{index}"] = ""
-                        out.pop(f"lora_{index}_strength", None)
-                        warnings.append(f"LoRA「{name}」在当前 ComfyUI 实例里没有，这次跳过")
-                index += 1
+        if lora_options and getattr(wf, "lora", None):
+            builtin = wf.builtin_loras() if hasattr(wf, "builtin_loras") else {}
+            for index, slot in enumerate(wf.lora.get("nodes") or [], 1):
+                key = f"lora_{index}"
+                if key in out:
+                    name = out.get(key)
+                else:
+                    name = builtin.get(slot, {}).get("name", "")
+                name = str(name or "").strip()
+                if not name:
+                    continue
+                fixed = resolve("lora", name, lora_options)
+                if fixed and str(fixed) != name:
+                    out[key] = fixed
+                elif not fixed:
+                    out[key] = ""
+                    out.pop(f"{key}_strength", None)
+                    warnings.append(f"LoRA「{name}」在当前 ComfyUI 实例里没有，这次跳过")
         return out, warnings
 
     # ---------- 本地（纯 Python）任务 ----------

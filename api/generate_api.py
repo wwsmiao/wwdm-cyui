@@ -9,8 +9,27 @@ from flask import Blueprint, jsonify, request
 from api import services
 from config import DEFAULT_PROMPT_FUNCTION_TEMPLATES, DEFAULT_PROMPT_TEMPLATES
 from core.comfy import ComfyError
+from core.models import field_kind, resolve
 
 bp = Blueprint("generate_api", __name__, url_prefix="/api")
+
+
+def _saved_params(svc) -> dict:
+    """{工作流 id: 设置里保存的参数}（图片/视频与提示词两套桶合并）。
+
+    体检要按「用户已经选好的模型」来判断：换机器后模型名不同，只要用户在设置里
+    改对了，工作流就不该再被标成缺模型。
+    """
+    try:
+        data = svc["settings_store"].read()
+    except Exception:
+        return {}
+    merged = {}
+    for bucket in ("workflow_params", "prompt_params"):
+        for workflow_id, values in (data.get(bucket) or {}).items():
+            if isinstance(values, dict):
+                merged.setdefault(workflow_id, {}).update(values)
+    return merged
 
 
 @bp.get("/workflows")
@@ -18,8 +37,9 @@ def list_workflows():
     svc = services()
     items = svc["workflows"].list()
     # 当前实例跑不起来的工作流标成 available=False（前端从下拉里隐藏，设置里给原因）
+    saved = _saved_params(svc)
     try:
-        caps = svc["instance"].capabilities(svc["workflows"].all())
+        caps = svc["instance"].capabilities(svc["workflows"].all(), saved)
     except Exception:
         caps = {}
     for item in items:
@@ -27,6 +47,7 @@ def list_workflows():
         item["available"] = info.get("available", True)
         item["missing_nodes"] = info.get("missing_nodes") or []
         item["missing_models"] = info.get("missing_models") or []
+        item["model_warnings"] = info.get("model_warnings") or []
         item["unavailable_reason"] = info.get("reason") or ""
     return jsonify(items)
 
@@ -50,6 +71,32 @@ def _input_options(info: dict, node: str, field: str) -> list:
     spec = ((inputs.get("required") or {}).get(field)
             or (inputs.get("optional") or {}).get(field))
     return _combo_options(spec)
+
+
+def _model_fields_of(wf_obj) -> dict:
+    """{设置参数键: (节点类型, 输入字段, 模型种类)}：这个工作流里真正的模型字段。
+
+    param_map 里除了模型还有步数/采样器，只挑认得出的模型字段，避免把普通字符串
+    当模型名去替换；SeedVR2 这种字段名不叫 *_name 的加载节点也能认出来。
+    """
+    try:
+        nodes = wf_obj.nodes_of(wf_obj.graph() or {})
+    except Exception:
+        nodes = {}
+    result = {}
+    for key, path in (getattr(wf_obj, "param_map", {}) or {}).items():
+        try:
+            node_id, _section, field = path
+        except (TypeError, ValueError):
+            continue
+        cls = (nodes.get(node_id) or {}).get("class_type") or ""
+        kind = field_kind(cls, field)
+        if not kind:
+            continue
+        result[key] = (cls, field, kind)
+    for index, node_id in enumerate((getattr(wf_obj, "lora", {}) or {}).get("nodes") or [], 1):
+        result[f"lora_{index}"] = ("LoraLoaderModelOnly", "lora_name", "lora")
+    return result
 
 
 @bp.get("/workflows/<path:workflow_id>/params")
@@ -93,15 +140,43 @@ def workflow_params(workflow_id):
         except Exception:
             options[key] = []
     wf_obj = svc["workflows"].get_workflow(workflow_id)
+    model_fields = _model_fields_of(wf_obj)
+    # 模型参数一律给候选：即使工作流没在 settings_fields 里单独声明，也能在设置里换模型
+    for key, (node, field, _kind) in model_fields.items():
+        if key in options or not node:
+            continue
+        try:
+            options[key] = svc["instance"].model_options(node, field)
+        except Exception:
+            options[key] = []
     try:
-        health = svc["instance"].inspect(wf_obj)
+        health = svc["instance"].inspect(wf_obj, saved)
     except Exception:
-        health = {"available": True, "missing_nodes": [], "missing_models": [], "reason": ""}
+        health = {"available": True, "missing_nodes": [], "missing_models": [],
+                  "model_warnings": [], "reason": ""}
+    defaults = svc["workflows"].defaults_of(workflow_id)
+    # 本机对应名：存的模型名在这台机器上没有时，先按解析规则找一个本机同类模型，
+    # 前端直接选中它，用户不用自己翻几十项的清单
+    resolved = {}
+    for key, (node, field, kind) in model_fields.items():
+        value = saved.get(key) or defaults.get(key)
+        if not value or not node:
+            continue
+        try:
+            candidates = svc["instance"].model_options(node, field)
+        except Exception:
+            candidates = []
+        if not candidates:
+            continue
+        hit = resolve(kind, value, candidates)
+        if hit and str(hit) != str(value):
+            resolved[key] = hit
     return jsonify({
         "kind": kind,
         "workflow": wf_obj.list_item(),
-        "defaults": svc["workflows"].defaults_of(workflow_id),
+        "defaults": defaults,
         "saved": saved,
+        "resolved": resolved,
         "options": options,
         "lora_slots": svc["workflows"].lora_slots_of(workflow_id),
         "param_map": svc["workflows"].param_map_of(workflow_id),
@@ -109,6 +184,7 @@ def workflow_params(workflow_id):
         "available": health.get("available", True),
         "missing_nodes": health.get("missing_nodes") or [],
         "missing_models": health.get("missing_models") or [],
+        "model_warnings": health.get("model_warnings") or [],
         "unavailable_reason": health.get("reason") or "",
     })
 

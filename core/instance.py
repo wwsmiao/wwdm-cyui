@@ -11,11 +11,12 @@
 整份 /object_info 只拉一次（远程实例约 1–2 秒），节点清单和模型清单都从这份里切出来，
 避免每个工作流、每个字段各发一次请求。
 """
+import hashlib
 import time
 from urllib.parse import urlparse
 
 from core.comfy import ComfyError
-from core.models import MODEL_FIELDS, REQUIRED_KINDS, combo_options, explain, resolve
+from core.models import REQUIRED_KINDS, combo_options, explain, field_kind, resolve
 
 SNAPSHOT_TTL = 180         # 快照缓存时长（秒）
 
@@ -120,7 +121,7 @@ class InstanceInfo:
                 continue
             cls = node.get("class_type") or ""
             for field, value in (node.get("inputs") or {}).items():
-                kind = MODEL_FIELDS.get(field)
+                kind = field_kind(cls, field)
                 if not kind or kind not in REQUIRED_KINDS:
                     continue
                 if not isinstance(value, str) or not value:
@@ -132,16 +133,38 @@ class InstanceInfo:
                     missing.append(explain(kind, value, options))
         return missing
 
-    def inspect(self, workflow) -> dict:
-        """单个工作流在当前实例上能不能跑。"""
+    def prepared_graph(self, workflow, params: dict | None = None):
+        """把设置里保存的参数套到图上，再做体检。
+
+        换机器后同一个模型的文件名往往不同，用户在设置里已经选好了本机可用的模型，
+        体检就必须按「选完之后」的图来判断，否则会一路判成缺模型、直接把工作流藏起来。
+        """
+        graph = workflow.graph()
+        if not graph or not params:
+            return graph
+        nodes = workflow.nodes_of(graph)
+        try:
+            workflow.apply_params(nodes, params)
+            workflow.apply_loras(nodes, workflow.lora_values(params))
+        except (AttributeError, TypeError, ValueError, KeyError):
+            return graph
+        return graph
+
+    def inspect(self, workflow, params: dict | None = None) -> dict:
+        """单个工作流在当前实例上能不能跑。
+
+        缺节点是硬伤（节点装不上就真的跑不了）；缺模型不算跑不了——模型名可以
+        在设置面板里改，所以只给一条 model_warnings 提示，工作流仍然可选。
+        """
         engine = getattr(workflow, "engine", "comfy")
         # 纯 Python（网格拼接）/ 直连第三方 API（DeepSeek）的工作流不依赖 ComfyUI 节点
         if engine != "comfy" or not getattr(workflow, "graph_file", ""):
-            return {"available": True, "missing_nodes": [], "missing_models": [], "reason": ""}
-        graph = workflow.graph()
+            return {"available": True, "missing_nodes": [], "missing_models": [],
+                    "model_warnings": [], "reason": ""}
+        graph = self.prepared_graph(workflow, params)
         if not graph:
             return {"available": False, "missing_nodes": [], "missing_models": [],
-                    "reason": "工作流图文件缺失"}
+                    "model_warnings": [], "reason": "工作流图文件缺失"}
         missing_nodes = self.missing_nodes(graph)
         missing_models = self.missing_models(graph)
         reason = ""
@@ -150,18 +173,35 @@ class InstanceInfo:
             more = f" 等 {len(missing_nodes)} 个节点" if len(missing_nodes) > 3 else ""
             reason = f"当前 ComfyUI 实例没装这些节点：{head}{more}"
         elif missing_models:
+            # 提示但不拦：到设置里把这个工作流的模型改成实例里有的即可
             reason = missing_models[0]
         return {
-            "available": not missing_nodes and not missing_models,
+            "available": not missing_nodes,
             "missing_nodes": missing_nodes,
             "missing_models": missing_models,
+            "model_warnings": missing_models,
             "reason": reason,
         }
 
-    def capabilities(self, workflows: list, force: bool = False) -> dict:
-        """{工作流 id: 体检结果}，同一实例 + 同一批工作流 2 分钟内复用。"""
+    @staticmethod
+    def _params_signature(workflows: list, params_map: dict | None) -> str:
+        """设置参数的指纹：改了模型名就该重新体检，别吃 3 分钟的旧缓存。"""
+        if not params_map:
+            return ""
+        parts = []
+        for wf in workflows:
+            values = params_map.get(getattr(wf, "id", "")) or {}
+            if values:
+                parts.append((wf.id, tuple(sorted((str(k), str(v)) for k, v in values.items()))))
+        if not parts:
+            return ""
+        return hashlib.md5(repr(sorted(parts)).encode("utf-8")).hexdigest()[:12]
+
+    def capabilities(self, workflows: list, params_map: dict | None = None,
+                     force: bool = False) -> dict:
+        """{工作流 id: 体检结果}，同一实例 + 同一批工作流 + 同一套设置参数 2 分钟内复用。"""
         ids = tuple(sorted(getattr(wf, "id", "") for wf in workflows))
-        key = (self.base, ids)
+        key = (self.base, ids, self._params_signature(workflows, params_map))
         now = time.time()
         cached = self._caps.get(key)
         if cached and not force and now - cached[0] < SNAPSHOT_TTL:
@@ -169,16 +209,17 @@ class InstanceInfo:
         if self.snapshot() is None:
             # 实例连不上时不做限制，否则下拉会一片空
             result = {wf.id: {"available": True, "missing_nodes": [], "missing_models": [],
-                              "reason": ""} for wf in workflows}
+                              "model_warnings": [], "reason": ""} for wf in workflows}
         else:
-            result = {wf.id: self.inspect(wf) for wf in workflows}
+            params_map = params_map or {}
+            result = {wf.id: self.inspect(wf, params_map.get(wf.id)) for wf in workflows}
         if len(self._caps) > 6:
             self._caps.clear()
         self._caps[key] = (now, result)
         return result
 
-    def summary(self, workflows: list) -> dict:
-        caps = self.capabilities(workflows)
+    def summary(self, workflows: list, params_map: dict | None = None) -> dict:
+        caps = self.capabilities(workflows, params_map)
         unavailable = [
             {"id": wf.id, "name": wf.name or wf.id, "reason": caps[wf.id].get("reason", "")}
             for wf in workflows if not caps[wf.id].get("available", True)

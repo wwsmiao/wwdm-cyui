@@ -21,13 +21,25 @@ const WorkflowParams = {
     for (const workflow of workflows) {
       try {
         const info = await API.workflowParams(workflow.id);
+        // 本机对应名：换机器后模型文件名不同时，后端会给出本机的同类模型，
+        // 这里直接选中它（保存后写回设置），用户不用自己在几十项里翻
+        const merged = { ...info.defaults, ...info.saved };
+        const resolved = info.resolved || {};
+        const swapped = {};
+        for (const [key, value] of Object.entries(resolved)) {
+          if (!value || String(merged[key] ?? "") === String(value)) continue;
+          swapped[key] = { from: merged[key] ?? "", to: value };
+          merged[key] = value;
+        }
         this.data[workflow.id] = {
-          ...info.defaults, ...info.saved,
+          ...merged,
           _options: info.options || {},
           _name: workflow.name,
           _kind: workflow.kind || "image",
           _available: info.available !== false,
           _reason: info.unavailable_reason || "",
+          _modelWarnings: info.model_warnings || [],
+          _swapped: swapped,
           _loraSlots: info.lora_slots || 0,
           _scale: workflow.scale || null,
           _supportsPrompt: workflow.supports_prompt,
@@ -173,6 +185,11 @@ const WorkflowParams = {
       this.field("seed", "种子（-1 随机）", values.seed ?? -1, null, "number"),
       this.field("fps", "视频帧率", values.fps ?? 24, null, "number"),
       this.switchField("turbo", "加速 LoRA（8 步）", values.turbo),
+      // 加速 LoRA 文件本身也让人可选：换机器后名字不同时不用改代码
+      (values._paramKeys || []).includes("turbo_lora")
+        ? this.field("turbo_lora", this.countLabel("加速 LoRA 文件", options.turbo_lora),
+          values.turbo_lora ?? "", options.turbo_lora, "text", true)
+        : "",
       this.field("steps_turbo", "加速步数", values.steps_turbo ?? 8, null, "number"),
       this.field("steps_full", "普通步数", values.steps_full ?? 20, null, "number"),
       this.field("multiple", "尺寸对齐步长", values.multiple ?? 32, null, "number"),
@@ -224,6 +241,21 @@ const WorkflowParams = {
             : kind === "audio"
               ? this.audioFields(values, options)
               : this.imageFields(values, options);
+      // 换机器后的两条提示：能自动对上的说清对应关系，对不上的给出缺哪个模型
+      const swapped = Object.entries(values._swapped || {});
+      const notes = [
+        values._available === false
+          ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}。换回本机实例后这里会自动恢复；也可以到「ComfyUI 连接」里换实例。</p>`
+          : "",
+        swapped.length
+          ? `<p class="wf-note">已按本机同名模型自动对应：${
+            swapped.map(([key, item]) => `${escapeHtml(key)} → ${escapeHtml(item.to)}`).join("；")
+          }（点「保存」后写回设置）。</p>`
+          : "",
+        (values._modelWarnings || []).length
+          ? `<p class="wf-note wf-off-note">${escapeHtml(values._modelWarnings[0])}。在下面把这一项换成本机有的模型即可。</p>`
+          : "",
+      ].join("");
       return `
         <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}" data-kind="${kind}">
           <button class="wf-accordion-head" type="button">
@@ -234,9 +266,7 @@ const WorkflowParams = {
               : ""}
             <svg class="tiny"><use href="#i-chevron"/></svg>
           </button>
-          ${values._available === false
-            ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}。换回本机实例后这里会自动恢复；也可以到「ComfyUI 连接」里换实例。</p>`
-            : ""}
+          ${notes}
           <div class="wf-accordion-body ${open ? "" : "hidden"}">${fields}</div>
         </div>`;
     }).join("");
