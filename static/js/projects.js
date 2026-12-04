@@ -8,6 +8,8 @@ const Projects = {
     State.activeId = data.active_id;
     this.renderTitle();
     this.renderDrawer();
+    // 每个项目各自一套 AI 对话：切项目后让 Agent 重新对齐会话
+    window.Agent?.onProjectChanged?.();
   },
 
   renderTitle() {

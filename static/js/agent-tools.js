@@ -3,6 +3,7 @@
    后端只把声明透传给模型，并回传 tool_calls。
    想加新能力：在这里加一条 declare + 一个同名方法即可。 */
 const AgentTools = {
+  stopped: false,        // 用户点了「停止」：长循环工具自己退出
   /* OpenAI tools 格式：给模型看的说明书 */
   declare() {
     const workflowId = { type: "string", description: "工作流 id，例如 qwen-image-2.1-文生图（先 get_workspace 查）" };
@@ -79,7 +80,7 @@ const AgentTools = {
         type: "function",
         function: {
           name: "create_gen_node",
-          description: "创建一个创作节点（图片/视频/提示词节点），可同时写入提示词、指定工作流、从某个节点连线进来。",
+          description: "创建一个创作节点（图片/视频/提示词节点），可同时写入提示词、指定工作流。给了 image_url / image_urls / from_node_ids 时，会在左边建好素材节点并连线过来（不是硬塞参数）。节点类型会自动跟随工作流：llm-* 建成提示词节点、视频工作流建成视频节点。",
           parameters: {
             type: "object",
             properties: {
@@ -90,7 +91,16 @@ const AgentTools = {
                 type: "object",
                 description: "生成参数：图片用 {\"ratio\":\"3:4\",\"resolution\":\"1k\",\"batch\":4}；视频用 {\"video_ratio\":\"16:9\",\"duration\":5}",
               },
-              from_node_id: { type: "string", description: "从这个节点连线过来（可选）" },
+              image_url: { type: "string", description: "参考图地址（作品 url 或素材地址）；needs_image 的工作流（首帧生视频 / 图片编辑 / 放大）必须给" },
+              image_urls: {
+                type: "array", items: { type: "string" },
+                description: "多张参考图，顺序即参考图 1、2、3…（多参考生视频用）",
+              },
+              from_node_id: { type: "string", description: "从这个节点连线过来（可选；已出图的节点会把它的图当参考）" },
+              from_node_ids: {
+                type: "array", items: { type: "string" },
+                description: "从多个已出图节点连线（顺序即参考图 1、2、3…）；跟 image_url / image_urls 可以混用",
+              },
               x: { type: "number" },
               y: { type: "number" },
             },
@@ -181,11 +191,38 @@ const AgentTools = {
         type: "function",
         function: {
           name: "get_recent_works",
-          description: "看本项目最近生成的作品（提示词、工作流、尺寸、所用 LoRA），用于参考风格或复用参数。",
+          description: "看本项目已生成的作品（提示词、工作流、尺寸、label、作品地址 url、所在画布节点），用于挑参考图、复用参数。长项目图多，用 keyword / workflow 收窄。",
           parameters: {
             type: "object",
-            properties: { limit: { type: "integer", description: "条数，默认 5，最多 10" } },
+            properties: {
+              limit: { type: "integer", description: "条数，默认 5，最多 50" },
+              keyword: { type: "string", description: "按提示词 / 改过的名字 / 工作流模糊搜，如「定妆」「主场景」「镜 03」" },
+              workflow: { type: "string", description: "只看某个工作流产生的作品，如 qwen-image-2.1-图片编辑" },
+            },
             required: [],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "attach_media",
+          description: "给创作节点挂参考图/参考视频。会自动在画布上建「素材节点」并用连线接到目标节点（同一张图不会重复建），不要指望硬塞参数。三种给图方式任选：urls（作品地址 /api/output/...）、from_node_ids（画布上已出图的节点 id，直接连过去）、image_url（单张，也可在 create_gen_node 时给）。",
+          parameters: {
+            type: "object",
+            properties: {
+              node_id: { type: "string", description: "目标创作节点 id" },
+              urls: {
+                type: "array", items: { type: "string" },
+                description: "图片地址列表，按顺序就是参考图 1、2、3…（多参考时顺序有意义）",
+              },
+              from_node_ids: {
+                type: "array", items: { type: "string" },
+                description: "从这些画布节点取它们的出图结果（顺序同上）；和 urls 可混用，from_node_ids 排在前面",
+              },
+              replace: { type: "boolean", description: "true 覆盖已有参考图；默认 false 追加" },
+            },
+            required: ["node_id"],
           },
         },
       },
@@ -197,12 +234,86 @@ const AgentTools = {
           parameters: { type: "object", properties: {}, required: [] },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "wait_tasks",
+          description: "等待一批生成任务跑完（图片/视频），返回每条的最终状态与结果地址。提交生成后想知道出没出图、能不能接下一步，就用它，别反复查询。",
+          parameters: {
+            type: "object",
+            properties: {
+              task_ids: { type: "array", items: { type: "string" }, description: "要等的任务 id（submit_generation 会返回）" },
+              timeout_sec: { type: "integer", description: "最多等多少秒，默认 300，最多 900" },
+            },
+            required: ["task_ids"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "compose_video",
+          description: "把多段视频作品按顺序拼成一条成片（本地 ffmpeg），生成一条新的视频作品。做完整片子最后一步用。on_canvas 默认 true：成片会作为一个视频节点摆到画布上，便于继续加工（取尾帧、放大）。",
+          parameters: {
+            type: "object",
+            properties: {
+              task_ids: { type: "array", items: { type: "string" }, description: "按镜头顺序排列的视频任务 id" },
+              name: { type: "string", description: "成片标题，例如「第1集」" },
+              on_canvas: { type: "boolean", description: "是否把成片摆成画布节点（默认 true）" },
+            },
+            required: ["task_ids"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "list_skills",
+          description: "列出已装好的技能。技能是别人写好的流程手册（拆角色、改编大纲、写剧本、出分镜、场景道具设定等），遇到这类活儿先看有没有对应技能。",
+          parameters: { type: "object", properties: {}, required: [] },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "read_skill",
+          description: "读某个技能的完整说明（SKILL.md）＋文件清单。要按这套流程做事之前先读它，再照步骤执行。",
+          parameters: {
+            type: "object",
+            properties: {
+              skill_id: { type: "string", description: "技能 id，先 list_skills 查" },
+            },
+            required: ["skill_id"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "read_skill_file",
+          description: "读技能目录里的细则文件（references/ 下的说明、模板、脚本）。可以一次读多个（最多 6 个），别一个文件一次调用。",
+          parameters: {
+            type: "object",
+            properties: {
+              skill_id: { type: "string" },
+              path: { type: "string", description: "单个文件路径，例如 references/schema.md" },
+              paths: {
+                type: "array",
+                items: { type: "string" },
+                description: "要一起读的多个文件路径（比逐个读省轮次）",
+              },
+            },
+            required: ["skill_id"],
+          },
+        },
+      },
     ];
   },
 
   /* 执行一个工具，返回给模型的可读结果（失败也要给出原因，别抛到模型外面） */
   async run(name, args) {
     try {
+      if (this.stopped) return { ok: false, aborted: true, error: "用户已停止，工具调用中止" };
       const fn = this[name];
       if (typeof fn !== "function") return { ok: false, error: `没有这个工具：${name}` };
       return await fn.call(this, args || {});
@@ -211,23 +322,97 @@ const AgentTools = {
     }
   },
 
+  /* 用户点停止：等待任务这类长循环要立刻退出，不然还会白等几分钟 */
+  abort() { this.stopped = true; },
+  resume() { this.stopped = false; },
+
   /* ---------------- 具体工具 ---------------- */
+  /* 画布布局按项目分桶、提交按 State.activeId 记账，两者不一致时节点会建到另一个项目里，
+     表现就是「刚建完的节点找不到了」。开工前先跟服务端对齐一次。 */
+  /* 布局从服务端拉取（hydrate）时会把内存里的 layouts 整个换掉：这期间建的节点会被冲掉。
+     所有建节点/挂图的动作都要等它落地。 */
+  async waitHydrated(limit = 3000) {
+    const started = Date.now();
+    while (window.Canvas?._hydrating && Date.now() - started < limit) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  },
+
+  async alignProject() {
+    try {
+      const data = await API.listProjects();
+      const active = data?.active_id;
+      if (!active || active === State.activeId) return;
+      State.activeId = active;
+      window.Canvas?.syncProject();
+    } catch { /* 拉不到就沿用当前状态 */ }
+  },
+
   async ensureCanvas() {
+    await this.alignProject();
+    await this.waitHydrated();
+    // 项目切过之后 layouts 里可能还没有当前项目的桶：先建空桶，别让建节点写进 undefined
+    const canvas = window.Canvas;
+    const pid = State.activeId || "";
+    if (canvas && pid && !canvas.layouts[pid]) canvas.layouts[pid] = { nodes: {}, gens: {}, texts: {}, assets: {}, edges: [] };
     // 画布没打开时先切过去，否则节点建在看不见的地方
     if (State.viewMode !== "canvas") {
       Works.setViewMode("canvas");
-      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 60)));
+      // 等画布渲染出节点再返回：切视图后立刻建节点，可能被这一帧的 render 覆盖掉
+      await new Promise((resolve) => {
+        const started = Date.now();
+        const tick = () => {
+          const ready = State.viewMode === "canvas" && window.Canvas?.nodes;
+          if (ready || Date.now() - started > 1200) resolve();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      await this.waitHydrated();
     }
     return window.Canvas;
+  },
+
+  /* 画布上找不到节点时，去所有项目的布局里搜一遍（长会话里调用方常拿着上一轮的 id） */
+  findNodeEverywhere(nodeId) {
+    if (!nodeId) return null;
+    const canvas = window.Canvas;
+    for (const [pid, layout] of Object.entries(canvas?.layouts || {})) {
+      const gen = layout?.gens?.[nodeId];
+      if (gen) return { pid, gen };
+    }
+    return null;
+  },
+
+  /* 只有图片地址、没有 node_id 时的兜底：按作品地址找它在哪个画布节点上 */
+  nodeIdForUrl(url) {
+    const target = String(url || "").trim();
+    if (!target) return "";
+    for (const [, layout] of Object.entries(window.Canvas?.layouts || {})) {
+      for (const [id, gen] of Object.entries(layout?.gens || {})) {
+        if ([gen.result, ...(gen.results || [])].filter(Boolean).some((u) => String(u) === target)) return id;
+      }
+      for (const [id, asset] of Object.entries(layout?.assets || {})) {
+        if (String(asset?.ref?.name || "") === target) return id;
+      }
+    }
+    return "";
   },
 
   briefOf(layout, id, pos) {
     const at = { x: Math.round(pos?.x || 0), y: Math.round(pos?.y || 0) };
     if (layout.gens?.[id]) {
       const gen = layout.gens[id];
+      // label 让模型能认出「这张节点是哪张图」：有改过名的用名字，否则用提示词开头
+      const label = this.nodeLabel(gen);
       return {
         id, type: "gen", kind: gen.kind, workflow: gen.workflow,
-        prompt: (gen.prompt || "").slice(0, 80), status: gen.status,
+        label, prompt: (gen.prompt || "").slice(0, 80), status: gen.status,
+        has_result: !!(gen.result || (gen.results || []).length),
+        refs: (gen.refs || []).length,
+        // 有几个上游节点连进来（素材节点 / 已出图的节点都算）
+        inputs: (layout.edges || []).filter((edge) => edge.to === id).length,
         params: { ratio: gen.params?.ratio, resolution: gen.params?.resolution, batch: gen.params?.batch },
         tasks: (gen.taskIds || []).length, ...at,
       };
@@ -240,6 +425,20 @@ const AgentTools = {
       return { id, type: "asset", kind: asset.kind, name: asset.origin || asset.name, ...at };
     }
     return { id, type: "unknown", ...at };
+  },
+
+  /* 节点的可读名字：优先用户改过的名字，其次结果里带的文件名，最后是提示词开头。
+     模型靠它分清「这张是林凡三视图、那张是路口场景」，不用去猜 url。 */
+  nodeLabel(gen) {
+    if (!gen) return "";
+    const direct = String(gen.name || "").trim();
+    if (direct) return direct;
+    const url = String(gen.result || (gen.results || [])[0] || "");
+    if (url) {
+      const base = this.safeDecode(url.split("?")[0].split("/").pop() || "");
+      if (base) return base.replace(/^\d{8}-\d{6}_/, "").replace(/\.(png|jpe?g|webp|mp4)$/i, "").slice(0, 40);
+    }
+    return String(gen.prompt || "").trim().slice(0, 40);
   },
 
   nodeBrief(node) {
@@ -263,6 +462,46 @@ const AgentTools = {
   PARAM_KEYS: ["ratio", "resolution", "batch", "custom", "custom_width", "custom_height",
     "video_ratio", "quality", "duration", "scale"],
 
+  /* 文件名里带中文/%、空格时 decodeURIComponent 会抛 URI malformed：解不出来就原样用 */
+  safeDecode(text) {
+    try {
+      return decodeURIComponent(String(text || ""));
+    } catch {
+      return String(text || "");
+    }
+  },
+
+  /* 把「图片地址」统一成画布认的引用：{source, name, kind, url}
+     · /api/output/...   项目作品 → source=project，name 必须是完整 URL（后端按它读本地文件）
+     · /api/comfy/file?source=input&name=xxx  素材 → source=input，name=xxx
+     · /static/outputs/...  旧作品 → source=project
+     · 裸文件名          当 ComfyUI input 里的文件
+     kind 按扩展名判断：视频/音频不能当图片参考（首帧生视频会直接失败） */
+  refOf(url) {
+    const text = String(url || "").trim();
+    if (!text) return null;
+    const suffix = (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(text)?.[1] || "").toLowerCase();
+    const kind = ["mp4", "webm", "mov", "mkv", "gif"].includes(suffix) ? "video"
+      : ["mp3", "wav", "flac", "m4a", "ogg"].includes(suffix) ? "audio" : "image";
+    if (text.startsWith("/api/output/") || text.startsWith("/static/outputs/")) {
+      return { source: "project", name: text, kind, origin: "", url: text };
+    }
+    if (text.includes("/api/comfy/file")) {
+      const source = /[?&]source=([^&]+)/.exec(text)?.[1];
+      const name = /[?&]name=([^&]+)/.exec(text)?.[1];
+      if (name) {
+        return {
+          source: source ? this.safeDecode(source) : "input",
+          name: this.safeDecode(name), kind, origin: "", url: text,
+        };
+      }
+    }
+    if (/^https?:\/\//.test(text)) {
+      return { source: "input", name: text, kind, origin: "", url: text };
+    }
+    return { source: "input", name: text, kind, origin: "", url: "" };
+  },
+
   cleanParams(raw) {
     const out = {};
     Object.entries(raw || {}).forEach(([key, value]) => {
@@ -284,16 +523,17 @@ const AgentTools = {
     const edges = (layout.edges || []).slice(0, 60);
     const workflows = (State.workflows || []).map((wf) => ({
       id: wf.id, name: wf.name, kind: wf.kind,
-      // inpaint = 只在作品卡片的局部重绘弹窗里用，需要带遮罩的图
-      category: wf.category || "",
       // 当前 ComfyUI 实例跑不起来的（缺节点 / 缺模型）不要选
       available: wf.available !== false,
-      unavailable_reason: wf.unavailable_reason || "",
-      supports_prompt: wf.supports_prompt !== false,
       needs_image: !!wf.needs_image,
-      images_per_task: wf.images_per_task || 1,
-      limits: wf.limits || null,
-      scale: wf.scale ? { min: wf.scale.min, max: wf.scale.max, default: wf.scale.default } : null,
+      // 图可选（文生/图生两用）、要几张、上限多少：决定能不能直接给图
+      image_optional: !!wf.image_optional,
+      images: wf.limits?.images ?? null,
+      per_task: wf.images_per_task || 1,
+      scale: wf.scale ? { min: wf.scale.min, max: wf.scale.max } : null,
+      why_disabled: wf.available === false ? (wf.unavailable_reason || "缺少节点或模型") : "",
+      // inpaint = 只在作品卡片的局部重绘弹窗里用，画布节点别选它
+      ...(wf.category ? { category: wf.category } : {}),
     }));
     const project = (State.projects || []).find((item) => item.id === State.activeId) || {};
     return {
@@ -383,9 +623,9 @@ const AgentTools = {
     return { ok: true, node_id: id, type: "text", text: options.text.slice(0, 120) };
   },
 
-  async create_gen_node({ kind, workflow_id, prompt, params, from_node_id, x, y }) {
+  async create_gen_node({ kind, workflow_id, prompt, params, from_node_id, from_node_ids, image_url, image_urls, x, y }) {
     const canvas = await this.ensureCanvas();
-    const nodeKind = ["image", "video", "prompt"].includes(kind) ? kind : "image";
+    let nodeKind = ["image", "video", "prompt", "audio"].includes(kind) ? kind : "image";
     const data = {};
     if (workflow_id) {
       const found = (State.workflows || []).find((wf) => wf.id === workflow_id);
@@ -394,22 +634,258 @@ const AgentTools = {
         return { ok: false, error: `当前 ComfyUI 实例跑不了「${found.name || workflow_id}」：${found.unavailable_reason || "缺少节点或模型"}` };
       }
       data.workflow = workflow_id;
+      // 节点类型跟着工作流走：LLM 工作流必须建成「提示词」节点，
+      // 否则会按普通生成提交（图片参数对不上、图里留 example.png 占位）而必然失败
+      const wfKind = found.kind === "llm" ? "prompt" : found.kind;
+      if (["video", "audio"].includes(wfKind)) nodeKind = wfKind;
+      else if (wfKind === "prompt") nodeKind = "prompt";
+      else nodeKind = "image";
     }
     if (prompt) data.prompt = String(prompt);
     const clean = this.cleanParams(params);
     if (Object.keys(clean).length) data.params = clean;
+    // 参考图直接挂在节点上（相当于界面上点「+」加素材），不依赖画布上有没有素材节点
+    const nodeRefs = (Array.isArray(from_node_ids) ? from_node_ids : [from_node_ids])
+      .filter(Boolean)
+      .flatMap((id) => {
+        if (!canvas.byId(id)) {
+          const found = this.findNodeEverywhere(id);
+          if (found) {
+            State.activeId = found.pid;
+            canvas.syncProject();
+          }
+        }
+        return canvas.refsOf(id).map((ref) => ({ ...ref, kind: ref.kind || "image" }));
+      });
+    const urls = [
+      ...(Array.isArray(image_urls) ? image_urls : []),
+      ...(image_url ? [image_url] : []),
+    ].map((item) => String(item || "").trim()).filter(Boolean);
+    const refs = [...nodeRefs, ...urls.map((item) => this.refOf(item)).filter(Boolean)];
+    if (nodeKind === "video") {
+      const found = (State.workflows || []).find((wf) => wf.id === (data.workflow || ""));
+      const videoAllowed = found?.limits?.videos != null;
+      const bad = refs.filter((ref) => {
+        const kind = ref.kind || "image";
+        return kind !== "image" && !(kind === "video" && videoAllowed);
+      });
+      if (bad.length) {
+        return {
+          ok: false,
+          error: `${found?.name || "这个视频工作流"} 接不了 ${bad.map((ref) => ref.kind).join("/")}：${String(bad[0].name).slice(-40)}`,
+          fix: videoAllowed ? "先取尾帧（video-last-frame）再挂图片" : "参考素材用图片；想拼成片用 compose_video",
+        };
+      }
+    }
     const options = { data };
+    if (refs.length) options.hasMedia = true;
     if (from_node_id) options.fromIds = [from_node_id];
+    if (Array.isArray(from_node_ids) && from_node_ids.filter(Boolean).length) {
+      options.fromIds = from_node_ids.filter(Boolean);
+    }
     if (Number.isFinite(Number(x)) && Number.isFinite(Number(y))) {
       options.x = Number(x); options.y = Number(y);
     }
+    // 参考图不硬塞进节点：先建节点，再把每张图摆成素材节点并连线上去
     const id = canvas.createGenNode(nodeKind, options);
-    const gen = canvas.layout().gens[id];
+    // 刚建完等一下再确认：切视图 / 异步 render 偶尔会把这一帧覆盖掉，丢了就重建一次
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    let finalId = id;
+    if (!canvas.layout().gens?.[finalId]) {
+      finalId = canvas.createGenNode(nodeKind, options);
+    }
+    const made = refs.length ? this.materializeRefs(canvas, finalId, refs) : { created: [], reused: [], ids: [] };
+    const gen = canvas.layout().gens[finalId];
+    const media = canvas.mediaRefsFor(finalId);
     return {
-      ok: true, node_id: id, kind: nodeKind,
+      ok: true, node_id: finalId, kind: nodeKind,
       workflow: gen?.workflow || "", prompt: (gen?.prompt || "").slice(0, 120),
       params: gen?.params ? { ratio: gen.params.ratio, resolution: gen.params.resolution, batch: gen.params.batch } : null,
-      connected_from: from_node_id || null,
+      connected_from: from_node_id || (options.fromIds || []).join(",") || null,
+      asset_nodes: made.ids,
+      media_count: media.length,
+      media: media.map((ref) => ({ source: ref.source, name: String(ref.name || "").slice(-60) })),
+    };
+  },
+
+  /* 参考图从哪来：作品地址 → 画布上的「素材节点」→ 连线进创作节点。
+     不做「硬塞进节点参数」：图必须能在画布上看见、关系能顺着线读出来。 */
+  assetLabel(ref) {
+    const url = String(ref?.name || "");
+    const task = (State.tasks || []).find((item) =>
+      (item.images || []).includes(url) || (item.images || []).some((one) => String(one).endsWith(url.split("/").pop())));
+    const named = task?.image_names?.[url];
+    if (named) return named;
+    const base = this.safeDecode(url.split("?")[0].split("/").pop() || "");
+    const clean = base.replace(/^\d{8}-\d{6}_/, "").replace(/\.(png|jpe?g|webp|mp4|webm)$/i, "");
+    return (clean || "参考素材").slice(0, 40);
+  },
+
+  /* 把一批 ref 摆成目标节点左侧的素材节点，并各自连一条线过去。
+     返回 { created, reused, linked, ids } */
+  /* 把一批 ref 摆成目标节点左侧的素材节点，并各自连一条线过去。
+     规则：同一张图已经在画布上有节点（作品节点 / 素材节点）→ 只连线，不再复制。
+     返回 { created, reused, linked, ids } */
+  materializeRefs(canvas, nodeId, refs, options = {}) {
+    const target = canvas.byId(nodeId);
+    const baseX = (target?.x ?? 0) - 320;
+    const baseY = target?.y ?? 0;
+    const created = [];
+    const reused = [];
+    const ids = [];
+    refs.forEach((ref, index) => {
+      const existing = this.findExistingNode(canvas, ref, nodeId);
+      if (existing) {
+        reused.push(existing);
+        ids.push(existing);
+        canvas.linkNodes(existing, nodeId);
+        return;
+      }
+      const id = canvas.addMediaAsset({
+        ref,
+        kind: ref.kind || "image",
+        name: this.assetLabel(ref),
+        origin: ref.origin || ref.name,
+        url: ref.url || "",
+        x: baseX,
+        y: baseY + index * 248,
+      });
+      if (!id) return;
+      created.push(id);
+      ids.push(id);
+      canvas.linkNodes(id, nodeId);
+    });
+    if (options.save !== false) {
+      canvas.save();
+      canvas.render();
+    }
+    return { created, reused, ids };
+  },
+
+  /* 画布上能代表这张图的节点：已出图的创作节点 > 素材节点。
+     只认「就是这张图」，不认占位；exclude 是目标节点自己（别连成环）。 */
+  findExistingNode(canvas, ref, exclude = "") {
+    const name = String(ref?.name || "").trim();
+    if (!name) return "";
+    const layout = canvas.layout();
+    // 1) 创作节点已出图：直接连那个节点，用户看到的就是「A → B」
+    //    （按文件名的最后一段认，避免旧数据里前缀不同、同一张图认不出来）
+    const tail = name.split("/").pop();
+    const looksSame = (url) => {
+      const other = String(url || "").trim();
+      if (!other) return false;
+      if (other === name) return true;
+      const otherTail = other.split("/").pop();
+      return !!tail && otherTail === tail;
+    };
+    // 0) 提示词节点的产出是一段文字，不是文件：先把「video-key」这种软引用映射到那个节点，
+    //    这样模型可以把「用这个提示词节点生成的提示词」直接当参考来源，不用复制正文
+    const slotHit = Object.keys(layout.gens || {}).find((id) => `video-${id}` === name || id === name) || "";
+    if (slotHit && layout.gens[slotHit].kind === "prompt") return slotHit;
+    const genId = Object.keys(layout.gens || {}).find((id) => {
+      if (id === exclude) return false;
+      const gen = layout.gens[id];
+      if (gen.kind === "prompt") return false;
+      return [gen.result, ...(gen.results || [])].filter(Boolean).some(looksSame);
+    });
+    if (genId) return genId;
+    // 2) 素材节点：文件名一致即可复用（旧数据前缀可能不同），优先没被连出去过的
+    const assets = Object.keys(layout.assets || {}).filter((id) => {
+      const asset = layout.assets[id];
+      const refName = String(asset?.ref?.name || "").trim();
+      if (!refName || id === exclude) return false;
+      return refName === name || (!!tail && refName.split("/").pop() === tail);
+    });
+    if (!assets.length) return "";
+    const degree = (id) => (layout.edges || []).filter((edge) => edge.from === id).length;
+    assets.sort((a, b) => degree(a) - degree(b));
+    return assets[0];
+  },
+
+  /* 给已有节点补参考图：视频节点先建后挂图，或换参考图时用 */
+  async attach_media({ node_id, urls, from_node_ids, replace }) {
+    const canvas = await this.ensureCanvas();
+    // 节点可能在别的项目 / 上一轮的布局里：先在本项目找，找不到就跨项目搜回来并切过去
+    let gen = canvas.layout().gens?.[node_id];
+    if (!gen) {
+      const found = this.findNodeEverywhere(node_id);
+      if (found) {
+        State.activeId = found.pid;
+        canvas.syncProject();
+        await this.waitHydrated();
+        canvas.render();
+        gen = canvas.layout().gens?.[node_id];
+      }
+    }
+    if (!gen) return { ok: false, error: `没有创作节点 ${node_id}（只能给图片/视频/提示词节点挂素材）` };
+    // 已经画在画布上的节点：直接连线，不复制
+    // 给了地址但没给 node_id 时，按地址反查出画布节点（模型手上常有 url 却忘了 id）
+    const refList = (Array.isArray(urls) ? urls : urls ? [urls] : []);
+    let nodeIds = (Array.isArray(from_node_ids) ? from_node_ids : [from_node_ids]).filter(Boolean);
+    if (!nodeIds.length && refList.length) {
+      nodeIds = refList.map((u) => this.nodeIdForUrl(this.refOf(u)?.name || u)).filter(Boolean);
+    }
+    const missing = nodeIds.filter((id) => !canvas.byId(id));
+    if (missing.length) {
+      return { ok: false, error: `画布上没有这些节点：${missing.join("、")}`, fix: "先用 get_workspace / get_recent_works 拿准 node_id，或直接传作品 url" };
+    }
+    const refs = (Array.isArray(urls) ? urls : urls ? [urls] : [])
+      .map((item) => this.refOf(item)).filter(Boolean);
+    if (!nodeIds.length && !refs.length) {
+      return {
+        ok: false,
+        error: "没有可用的图：urls 传作品地址（/api/output/...），from_node_ids 传画布上已出图的节点 id",
+        fix: "先用 get_recent_works 看有哪些图、分别在哪，再挂",
+      };
+    }
+    if (gen.kind === "video") {
+      // 视频节点能吃图片，也能吃视频——前提是工作流自己声明了视频槽位（多参考生视频）
+      const wf = (State.workflows || []).find((item) => item.id === gen.workflow);
+      const videoAllowed = wf?.limits?.videos != null;
+      const bad = refs.filter((ref) => {
+        const kind = ref.kind || "image";
+        if (kind === "image") return false;
+        return !(kind === "video" && videoAllowed);
+      });
+      if (bad.length) {
+        const kinds = [...new Set(bad.map((ref) => ref.kind))].join("/");
+        return {
+          ok: false,
+          error: `${wf?.name || gen.workflow} 接不了 ${kinds}：${String(bad[0].name).slice(-40)}`,
+          fix: videoAllowed
+            ? "这个工作流只吃图片，视频要先取尾帧（video-last-frame）再挂"
+            : "要当参考的素材请用图片作品（/api/output/... 的 png/jpg）；想拼视频用 compose_video",
+        };
+      }
+    }
+    canvas.record();
+    // 覆盖：先断掉原来的素材连线（画布上那些素材节点留着，用户可以自己再连）
+    let removed = 0;
+    if (replace) {
+      removed = canvas.unlinkAssets(node_id);
+      gen.refs = [];      // 老节点把图硬存在 refs 里，覆盖时一起清掉，否则旧图还会被算进去
+    }
+    const made = this.materializeRefs(canvas, node_id, refs);
+    const links = nodeIds.filter((id) => canvas.linkNodes(id, node_id)).length;
+    if (links || made.ids.length) canvas.save();
+    canvas.render();
+    const media = canvas.mediaRefsFor(node_id);
+    const wf = (State.workflows || []).find((item) => item.id === gen.workflow);
+    const cap = wf?.limits?.images ?? null;
+    return {
+      ok: media.length > 0,
+      node_id,
+      added: made.created.length,
+      reused: made.reused.length,
+      linked: links + made.ids.length - made.reused.length,
+      removed,
+      asset_nodes: made.ids.concat(nodeIds),
+      media_count: media.length,
+      media: media.map((ref) => ({ source: ref.source, name: String(ref.name || "").slice(-70) })),
+      warning: cap != null && media.length > cap
+        ? `「${wf.name || wf.id}」一个任务最多 ${cap} 张，现在挂了 ${media.length} 张，多的会被忽略`
+        : undefined,
+      tip: gen.kind === "video" ? "素材节点已连到视频节点，可以 submit_generation 提交了" : "",
     };
   },
 
@@ -468,22 +944,94 @@ const AgentTools = {
 
   async submit_generation({ node_id }) {
     const canvas = await this.ensureCanvas();
-    const gen = canvas.layout().gens?.[node_id];
-    if (!gen) return { ok: false, error: `没有创作节点 ${node_id}` };
+    let gen = canvas.layout().gens?.[node_id];
+    if (!gen) {
+      // 节点可能在别的项目的布局里（中途切过项目 / 布局异步加载覆盖过）：找回来就切过去
+      const owner = Object.entries(canvas.layouts || {})
+        .find(([, layout]) => layout?.gens?.[node_id]);
+      if (owner) {
+        State.activeId = owner[0];
+        canvas.render();
+        gen = owner[1].gens[node_id];
+      }
+    }
+    if (!gen) {
+      return {
+        ok: false,
+        node_id,
+        error: `找不到节点 ${node_id}（画布上已经没有它了）`,
+        fix: "重新 create_gen_node 建一次，再用 image_url 或 attach_media 挂图后提交",
+      };
+    }
     if (["queued", "submitting", "running"].includes(gen.status)) {
       return { ok: false, error: `节点 ${node_id} 正在生成中（${gen.status}）` };
     }
+    // 需要参考图的工作流别等界面弹窗：这里先拦一次，把「缺图」说清楚
+    const wf = (State.workflows || []).find((item) => item.id === gen.workflow);
+    // 老节点 / 模型选错：LLM 工作流挂在图片节点上，提交会走普通生成路径，图里全是 example.png 占位
+    if (wf?.kind === "llm" && gen.kind !== "prompt") {
+      gen.kind = "prompt";
+      canvas.save();
+      canvas.render();
+    }
+    const media = canvas.mediaRefsFor(node_id).filter((ref) => (ref.kind || "image") === "image");
+    if (wf?.needs_image && !media.length && !gen.params?.image) {
+      const need = Math.max(1, Number(wf.images_per_task) || 1);
+      return {
+        ok: false,
+        node_id,
+        error: `「${wf.name || wf.id}」需要 ${need} 张参考图，这个节点还没挂图`,
+        fix: "用 attach_media 挂图（urls 传作品地址），或在 create_gen_node 时直接给 image_url",
+      };
+    }
     const prompt = (gen.prompt || "").trim() || canvas.upstreamPromptText(node_id);
+    // 工作流吃不了这么多图时要提前说清楚，别让模型以为全都传进去了
+    const cap = wf?.limits?.images ?? null;
+    const capNote = cap != null && media.length > cap
+      ? `「${wf.name || wf.id}」一个任务最多 ${cap} 张参考图，已挂 ${media.length} 张，多出的会被忽略`
+      : "";
     canvas.select(node_id);
+    const isPrompt = gen.kind === "prompt";
     await window.CanvasComposer.generate(node_id);
-    const after = canvas.layout().gens[node_id] || {};
+    // 提交是异步的（要先把参考图传进 ComfyUI）：等它自己收尾，别在 loading 中途判断成失败
+    const idle = async (limit = 4000) => {
+      const started = Date.now();
+      while (window.CanvasComposer?._loading && Date.now() - started < limit) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
+    await idle();
+    let after = canvas.layout().gens[node_id] || {};
+    let retried = false;
+    // 极少数情况（刚切到画布、面板还没就绪）第一次会静默不提交：再试一次
+    // 提示词节点不走任务队列（同步拿文本），没有 taskIds 是正常的，别重试
+    if (!isPrompt && !(after.taskIds || []).length && after.status !== "error") {
+      retried = true;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await window.CanvasComposer.generate(node_id);
+      await idle();
+      after = canvas.layout().gens[node_id] || {};
+    }
+    // 提示词节点的产出是文本，不是任务
+    const done = isPrompt
+      ? after.status === "done" && !after.error && !!String(after.result || "").trim()
+      : (after.taskIds || []).length > 0;
     return {
-      ok: after.status !== "error",
+      ok: done,
       node_id,
       status: after.status,
       prompt_used: prompt.slice(0, 100),
       tasks: (after.taskIds || []).length,
-      error: after.error || undefined,
+      task_ids: after.taskIds || [],
+      // 提示词原文整段返回：模型要原样复制到视频节点，截断就等于交废片
+      text: isPrompt ? String(after.result || "") : undefined,
+      node_id_of_text: isPrompt ? node_id : undefined,
+      media_used: media.length,
+      retried,
+      warning: capNote || undefined,
+      error: after.error || (done ? undefined
+        : isPrompt ? "提示词节点没有返回文本，检查提示词工作流是否可用"
+          : "提交后没有生成任务，检查工作流是否可用、节点是否已挂图"),
     };
   },
 
@@ -516,23 +1064,242 @@ const AgentTools = {
     return { ok: true, source: node_id, copies: made, count: made.length };
   },
 
-  async get_recent_works({ limit }) {
-    const size = Math.min(10, Math.max(1, Number(limit) || 5));
-    const works = (State.tasks || []).slice(0, size).map((task) => ({
-      id: task.id,
-      workflow: task.workflow,
-      prompt: (task.prompt || "").slice(0, 90),
-      size: task.width && task.height ? `${task.width}×${task.height}` : "",
-      loras: (task.loras || []).map((lora) => String(lora.name || "").split("\\").pop()),
-      status: task.status,
-      time: new Date((task.created_at || 0) * 1000).toLocaleString("zh-CN", { hour12: false }),
-    }));
-    return { ok: true, count: works.length, works };
+  async get_recent_works({ limit, keyword, workflow }) {
+    const size = Math.min(50, Math.max(1, Number(limit) || 5));
+    // 刚打开页面时 State.tasks 可能还没拉回来：别因此告诉模型「一条作品都没有」
+    let tasks = State.tasks || [];
+    if (!tasks.length) {
+      try {
+        const rows = await API.tasks(State.activeId);
+        tasks = Array.isArray(rows) ? rows : (rows?.tasks || []);
+        State.tasks = tasks;
+      } catch { /* 拉不到就用现有的 */ }
+    }
+    // 画布节点 → 作品地址：让模型知道某张图在哪个节点上，可以按 node_id 直接挂到新节点
+    const nodeOf = new Map();
+    Object.entries(window.Canvas?.layout()?.gens || {}).forEach(([nodeId, gen]) => {
+      [gen.result, ...(gen.results || [])].filter(Boolean).forEach((url) => {
+        if (!nodeOf.has(url)) nodeOf.set(url, nodeId);
+      });
+    });
+    // 按关键词 / 工作流筛：长片项目有几十张图，模型要能只取自己关心的那几张
+    const needle = String(keyword || "").trim().toLowerCase();
+    const wfFilter = String(workflow || "").trim().toLowerCase();
+    const pool = tasks.filter((task) => {
+      if (wfFilter && String(task.workflow || "").toLowerCase() !== wfFilter) return false;
+      if (!needle) return true;
+      const names = Object.values(task.image_names || {}).join(" ");
+      const hay = `${task.workflow || ""} ${task.prompt || ""} ${names}`.toLowerCase();
+      return hay.includes(needle);
+    });
+    const works = pool.slice(0, size).map((task, index) => {
+      const names = task.image_names || {};
+      const images = (task.images || []).map((url, i) => ({
+        index: i + 1,
+        label: names[url] || `第 ${i + 1} 张`,
+        url,
+        node_id: nodeOf.get(url) || "",
+      }));
+      return {
+        no: index + 1,
+        id: task.id,
+        kind: task.kind || "image",
+        workflow: task.workflow,
+        // label：这张作品是干什么的（用户改过名就用名字），模型据此挑对图
+        label: images[0]?.label || (task.prompt || "").slice(0, 40),
+        prompt: (task.prompt || "").slice(0, 90),
+        size: task.width && task.height ? `${task.width}×${task.height}` : "",
+        loras: (task.loras || []).map((lora) => String(lora.name || "").split("\\").pop()),
+        status: task.status,
+        // 作品地址：可以直接丢给 attach_media / image_url 当参考图 / 首帧
+        url: images[0]?.url || "",
+        node_id: images[0]?.node_id || "",
+        images,
+        time: new Date((task.created_at || 0) * 1000).toLocaleString("zh-CN", { hour12: false }),
+      };
+    });
+    return {
+      ok: true, count: works.length, total: tasks.length,
+      note: works.length < pool.length ? `命中 ${pool.length} 条，只返回前 ${works.length} 条；用 keyword 收窄` : "",
+      works,
+      tip: "挑图看 label / prompt；要当参考图就传 url 或 node_id 给 attach_media（顺序即参考图 1..N）。"
+        + "画面里没有的旧图用 keyword 搜（如 keyword=\"定妆\" / \"主场景\"）",
+    };
   },
 
   async arrange_canvas() {
     const canvas = await this.ensureCanvas();
     canvas.tidy();
     return { ok: true, nodes: (canvas.nodes || []).length };
+  },
+
+  /* 等一批任务跑完：模型不知道什么时候能接下一步，这个工具替它盯着 */
+  async wait_tasks({ task_ids, timeout_sec }) {
+    const ids = (Array.isArray(task_ids) ? task_ids : [])
+      .map((id) => String(id || "").trim()).filter(Boolean).slice(0, 12);
+    if (!ids.length) return { ok: false, error: "缺少 task_ids" };
+    const timeout = Math.min(900, Math.max(20, Number(timeout_sec) || 300)) * 1000;
+    const start = Date.now();
+    const pending = new Set(ids);
+    const final = {};
+    const poke = async (id) => {
+      try {
+        const task = await API.task(id);
+        const status = task.status || "";
+        if (["done", "error", "failed", "cancelled"].includes(status)) {
+          final[id] = {
+            status,
+            workflow: task.workflow,
+            url: (task.images || [])[0] || "",
+            images: (task.images || []).length,
+            error: task.error || "",
+            prompt: String(task.prompt || "").slice(0, 60),
+          };
+          pending.delete(id);
+        }
+      } catch (error) {
+        final[id] = { status: "unknown", error: String(error?.message || error) };
+        pending.delete(id);
+      }
+    };
+    await Promise.all([...pending].map(poke));
+    while (pending.size && Date.now() - start < timeout) {
+      if (this.stopped) {
+        return { ok: false, aborted: true, error: "用户已停止等待", pending: [...pending], tasks: final };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      await Promise.all([...pending].map(poke));
+    }
+    return {
+      ok: Object.values(final).every((row) => row.status === "done"),
+      waited_sec: Math.round((Date.now() - start) / 1000),
+      done: Object.values(final).filter((row) => row.status === "done").length,
+      total: ids.length,
+      pending: [...pending],
+      tasks: final,
+      note: pending.size ? "还有任务没跑完，可以再 wait_tasks 一次" : "",
+    };
+  },
+
+  async compose_video({ task_ids, name, on_canvas }) {
+    const ids = (Array.isArray(task_ids) ? task_ids : []).map((id) => String(id || "").trim()).filter(Boolean);
+    if (ids.length < 2) return { ok: false, error: "至少要两段视频" };
+    const data = await API.concatVideo({
+      task_ids: ids.slice(0, 40), project_id: State.activeId, name: name || "",
+    });
+    const task = data.task || {};
+    const url = (task.images || [])[0] || "";
+    let nodeId = "";
+    // 成片摆到画布上：用户要的就是「看得见、能接着用」，默认就做
+    if (url && on_canvas !== false) {
+      const canvas = await this.ensureCanvas();
+      try {
+        canvas.record();
+        nodeId = canvas.createGenNode("video", {
+          openComposer: false,
+          data: { workflow: "video-拼接", prompt: "", params: { ...(task.params || {}) } },
+        });
+        const gen = canvas.layout().gens?.[nodeId];
+        if (gen) {
+          gen.taskIds = task.id ? [task.id] : [];
+          gen.status = task.status || "done";
+          gen.progress = 100;
+          gen.result = url;
+          gen.results = [url];
+          gen.alias = name || "成片";
+        }
+        canvas.save();
+        canvas.render();
+        canvas.select(nodeId);
+        // 布局可能被异步 hydrate 整个换掉：落盘前再确认一次，丢了就重挂一次
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        if (!canvas.layout().gens?.[nodeId]) {
+          const again = canvas.layout().gens || {};
+          const id = canvas.createGenNode("video", { openComposer: false, data: { workflow: "video-拼接", params: {} } });
+          Object.assign(again[id], {
+            taskIds: task.id ? [task.id] : [], status: "done", progress: 100,
+            result: url, results: [url], alias: name || "成片",
+          });
+          nodeId = id;
+          canvas.save();
+          canvas.render();
+        }
+      } catch { /* 摆画布失败不影响成片本身 */ }
+    }
+    window.Main?.refreshAll?.();
+    return {
+      ok: true,
+      task_id: task.id,
+      url,
+      node_id: nodeId,
+      width: task.width,
+      height: task.height,
+      duration: (task.params || {}).duration,
+      parts: ids.length,
+      tip: nodeId ? "成片已放到画布上，可以取尾帧或继续放大" : "",
+    };
+  },
+
+  /* ---------------- 技能库 ---------------- */
+  async list_skills() {
+    const data = await API.listSkills();
+    const skills = (data.skills || []).map((item) => ({
+      id: item.id,
+      name: item.name || item.id,
+      summary: item.summary || "",
+      enabled: item.enabled !== false,
+      files: (item.files || []).length,
+      references: (item.references || []).length,
+    }));
+    return {
+      ok: true,
+      count: skills.length,
+      skills,
+      note: skills.length ? "要用某个技能就先 read_skill 取全文" : "还没有装技能，可以让用户到设置 → 技能里导入",
+    };
+  },
+
+  async read_skill({ skill_id }) {
+    if (!skill_id) return { ok: false, error: "缺少 skill_id" };
+    const detail = await API.skillDetail(skill_id);
+    return {
+      ok: true,
+      skill: {
+        id: detail.id,
+        name: detail.name,
+        description: detail.description,
+        version: detail.version,
+        enabled: detail.enabled,
+      },
+      files: (detail.files || []).map((file) => file.path).slice(0, 80),
+      content: detail.content || "",
+      truncated: !!detail.truncated,
+      note: detail.truncated ? "说明太长已截断，细节请用 read_skill_file 读 references/" : "",
+    };
+  },
+
+  async read_skill_file({ skill_id, path, paths }) {
+    if (!skill_id) return { ok: false, error: "缺少 skill_id 或 path" };
+    const list = Array.isArray(paths) ? paths.filter(Boolean) : [];
+    if (path && !list.includes(path)) list.unshift(path);
+    if (!list.length) return { ok: false, error: "缺少 path 或 paths" };
+    const capped = list.slice(0, 6);
+    const files = [];
+    for (const item of capped) {
+      try {
+        const file = await API.skillFile(skill_id, item);
+        files.push({ path: file.path, content: file.content || "", truncated: !!file.truncated });
+      } catch (error) {
+        files.push({ path: item, error: String(error?.message || error) });
+      }
+    }
+    return {
+      ok: true,
+      skill_id,
+      files,
+      note: capped.length < list.length
+        ? `一次最多读 6 个，后面 ${list.length - capped.length} 个这次没读`
+        : "",
+    };
   },
 };

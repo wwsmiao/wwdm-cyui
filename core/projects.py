@@ -119,9 +119,12 @@ class ProjectManager:
         return folder
 
     def rename(self, project_id: str, name: str) -> dict | None:
-        from config import project_output_dir
+        from config import project_folder_name, project_output_dir
+        from core.media_paths import rewrite_tree
         old_name = (self.get(project_id) or {}).get("name", "")
         name = (name or "").strip()[:60] or "Untitled"
+        old_folder = project_folder_name(old_name) if old_name else ""
+        new_folder = project_folder_name(name)
         result = None
 
         def edit(db):
@@ -131,6 +134,10 @@ class ProjectManager:
                     project["name"] = name
                     project["updated_at"] = _now()
                     result = project
+            # 任务里存的是旧路径，目录改名后链接会全 404：跟着改一遍
+            if old_folder and old_folder != new_folder:
+                for task_id, task in (db.get("tasks") or {}).items():
+                    db["tasks"][task_id] = rewrite_tree(task, old_folder, new_folder)
 
         self.store.update(edit)
         # 项目改名后，把旧的 <旧名>_opt 目录改名，保证作品链接不失效
@@ -140,6 +147,9 @@ class ProjectManager:
                 dst = project_output_dir(name)
                 if src.is_dir() and not dst.exists():
                     src.rename(dst)
+                if old_folder and old_folder != new_folder:
+                    from core.layouts import CanvasLayouts
+                    CanvasLayouts().rewrite_media_prefix(old_folder, new_folder)
         except OSError:
             pass
         return result

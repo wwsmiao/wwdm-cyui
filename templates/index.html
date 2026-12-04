@@ -623,6 +623,7 @@
           <button data-section="prompt"><svg class="tiny"><use href="#i-sparkle"/></svg> 提示词参数</button>
           <button data-section="templates"><svg class="tiny"><use href="#i-text"/></svg> 提示词模版</button>
           <button data-section="agent"><svg class="tiny"><use href="#i-sparkle"/></svg> AI Agent</button>
+          <button data-section="skills"><svg class="tiny"><use href="#i-folder"/></svg> 技能</button>
           <button data-section="manifest"><svg class="tiny"><use href="#i-folder"/></svg> 项目清单</button>
           <button data-section="about"><svg class="tiny"><use href="#i-check"/></svg> 关于</button>
         </nav>
@@ -687,6 +688,10 @@
                 <button class="soft-btn" id="agentModelFetch" type="button">拉取模型</button>
               </div>
             </label>
+            <label class="setting-field"><span>网络代理（可选 · 留空直连）</span>
+              <input id="agentProxy" type="text" placeholder="留空 = 直连；需要时填 http://127.0.0.1:7890" spellcheck="false">
+              <em class="agent-key-state" id="agentProxyState">留空直连，不会读系统代理环境变量</em>
+            </label>
             <label class="setting-field"><span>温度（越高越发散）</span>
               <div class="agent-temp-row">
                 <input id="agentTemperature" type="range" min="0" max="2" step="0.1" value="0.7">
@@ -702,6 +707,10 @@
                 <option value="0">只聊天，不动画布</option>
               </select>
             </label>
+            <label class="setting-field"><span>工具调用轮次上限</span>
+              <input id="agentMaxRounds" type="number" min="4" max="40" step="1" value="12">
+              <em class="agent-key-state" id="agentMaxRoundsState">一次对话里最多跑几轮工具调用；读技能细则多，建议 10–16</em>
+            </label>
             <label class="setting-field"><span>语音</span>
               <select id="agentVoiceReply">
                 <option value="0">只听我说（不朗读回复）</option>
@@ -716,6 +725,17 @@
               <button class="primary-btn" id="agentSaveCfg" type="button">保存 Agent 配置</button>
             </div>
             <p class="agent-hint">提示：拉取模型会先把上面填的地址和 Key 存下来再请求；测试通过后回到页面点右下角的绿色小球即可对话。</p>
+          </section>
+          <section class="settings-panel" data-panel="skills" hidden>
+            <h3>技能</h3>
+            <p class="setting-desc">技能是别人写好的流程手册（拆角色、改编大纲、写剧本、出分镜、场景道具设定…）。启用后「薇薇」遇到这类活儿会自己查阅 SKILL.md 再照做；技能只读文本，里面的脚本不会自动执行。</p>
+            <div class="skill-import">
+              <input id="skillRepoUrl" type="text" spellcheck="false" placeholder="https://github.com/作者/仓库">
+              <button class="primary-btn" id="skillImport" type="button">导入</button>
+            </div>
+            <p class="setting-desc" id="skillStatus">正在读取技能…</p>
+            <div class="skill-list" id="skillList"></div>
+            <pre class="skill-preview" id="skillPreview" hidden></pre>
           </section>
           <section class="settings-panel" data-panel="manifest" hidden>
             <h3>项目清单</h3>
@@ -931,17 +951,30 @@
         <div class="agent-brand"><span class="agent-dot"></span>薇薇</div>
         <span class="agent-head-model" id="agentHeadModel"></span>
         <div class="agent-head-actions">
+          <button class="icon-btn" id="agentHistory" title="历史对话"><svg><use href="#i-list-ul"/></svg></button>
+          <button class="icon-btn" id="agentNewChat" title="新对话"><svg><use href="#i-plus"/></svg></button>
           <button class="icon-btn" id="agentToggleFull" title="展开 / 收起全屏"><svg><use href="#i-expand"/></svg></button>
           <button class="icon-btn" id="agentClose" title="收起"><svg><use href="#i-close"/></svg></button>
         </div>
       </header>
+      <div class="agent-history" id="agentHistoryPop" hidden>
+        <div class="agent-history-bar">
+          <b>历史对话</b>
+          <span class="agent-history-count" id="agentHistoryCount"></span>
+          <span class="spacer"></span>
+          <button class="soft-btn tiny" id="agentHistoryAll">全选</button>
+          <button class="soft-btn tiny danger" id="agentHistoryDelete" disabled>删除</button>
+          <button class="icon-btn tiny" id="agentHistoryClose" title="关闭"><svg><use href="#i-close"/></svg></button>
+        </div>
+        <div class="agent-history-list" id="agentHistoryList"></div>
+      </div>
       <div class="agent-body" id="agentBody"></div>
       <footer class="agent-foot">
         <div class="agent-input">
           <div class="agent-attachments" id="agentAttach" hidden></div>
           <textarea id="agentInput" rows="1" placeholder="描述你想创作的内容…"></textarea>
           <div class="agent-input-row">
-            <button class="icon-btn" id="agentAttachBtn" title="添加图片"><svg><use href="#i-plus"/></svg></button>
+            <button class="icon-btn" id="agentAttachBtn" title="添加图片或文档（txt / md / docx / pdf / csv…）"><svg><use href="#i-plus"/></svg></button>
             <button class="icon-btn agent-expand" id="agentInputExpand" title="全屏编辑"><svg><use href="#i-expand"/></svg></button>
           </div>
         </div>
@@ -957,7 +990,7 @@
       </footer>
     </aside>
   </div>
-  <input type="file" id="agentFile" accept="image/*" multiple hidden>
+  <input type="file" id="agentFile" accept="image/*,.txt,.md,.markdown,.json,.csv,.tsv,.srt,.vtt,.log,.yml,.yaml,.html,.htm,.docx,.pdf" multiple hidden>
 
   <!-- 作品工作台：左大图预览 + 右侧操作面板（右键作品卡片打开） -->
   <div class="wb-layer" id="workbench" hidden>
@@ -1029,6 +1062,7 @@
 <script src="{{ url_for('static', filename='js/manifest.js') }}"></script>
 <script src="{{ url_for('static', filename='js/agent-tools.js') }}"></script>
 <script src="{{ url_for('static', filename='js/agent.js') }}"></script>
+<script src="{{ url_for('static', filename='js/skills.js') }}"></script>
 <script src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>

@@ -379,18 +379,13 @@ class ComfyFiles:
 
     def read_output_file(self, url: str) -> bytes:
         """项目作品地址（/api/output/... 或旧的 /static/outputs/...）→ 本地字节。"""
-        from config import DATA_DIR
+        from core.media_paths import resolve_output_file, resolve_static_output
         text = str(url)
-        if text.startswith("/api/output/"):
-            from urllib.parse import unquote
-            relative = unquote(text[len("/api/output/"):])
-            target = DATA_DIR.joinpath(*[p for p in relative.split("/") if p]).resolve()
-            if DATA_DIR.resolve() not in target.parents or not target.is_file():
-                raise ComfyError(f"找不到作品文件：{url}")
-            return target.read_bytes()
-        relative = url.split("/static/outputs/", 1)[-1]
-        target = OUTPUT_DIR.joinpath(*[p for p in relative.split("/") if p]).resolve()
-        if OUTPUT_DIR.resolve() not in target.parents or not target.is_file():
+        if "/api/output/" in text:
+            target = resolve_output_file(text)
+        else:
+            target = resolve_static_output(text)
+        if not target:
             raise ComfyError(f"找不到作品文件：{url}")
         return target.read_bytes()
 

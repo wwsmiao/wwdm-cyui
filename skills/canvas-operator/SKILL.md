@@ -1,0 +1,143 @@
+---
+name: canvas-operator
+description: 在本项目画布上真正把图生出来：建创作节点、选工作流、配尺寸与 LoRA、提交、等结果、处理缺模型/参考图/失败重试。电商出图流程里的执行环节。
+metadata:
+  version: 1.0.0
+---
+
+# 画布执行
+
+本项目的图都在画布上生成，工具已经内置。**不要写 Python、不要调外部 CLI、不要假设有 `app/pipeline.py`**——那套东西在这里不存在。
+
+## 一、开工前先看一眼现场
+
+```
+get_workspace()          // 项目名、当前画布节点、可用工作流、可选比例/分辨率/批量
+```
+
+输出里重点看三件事：
+
+1. `workflows[].available` —— 为 false 的别选（缺节点/缺模型，`unavailable_reason` 写原因）
+2. `workflows[].needs_image` —— true 的必须先有参考图连进来
+3. `generation_options` —— 当前项目支持的比例、分辨率、批量
+
+## 二、选工作流
+
+| 想做什么 | 用哪个 |
+|---|---|
+| 白底主图、场景图、概念图 | `qwen-image-2.1-文生图`（有自家 LoRA 用 `qwen-image-2.1-文生图-lora`） |
+| 快速试风格、出草图 | `z-image-turbo-文生图` / `krea2-turbo-文生图` |
+| 改实拍图、换背景、保留产品结构 | `qwen-image-2.1-图片编辑`（needs_image） |
+| 按实拍图重绘同款 | `qwen-image-2.1-图生图-lora`（needs_image） |
+| 交付前放大 | `ttp-高清放大` / `seedvr2-ttp-zt-二采`（needs_image） |
+
+工作流 id 必须来自 `get_workspace` 返回的列表，别自己拼。
+
+## 三、建节点 + 出图（最短路径）
+
+```
+create_gen_node({
+  kind: "image",
+  workflow_id: "qwen-image-2.1-文生图",
+  prompt: "<按 visual-planner 的提示词>",
+  params: { custom: true, custom_width: 1200, custom_height: 1200, batch: 1 },
+  x: 0, y: 0
+})
+→ submit_generation({ node_id })
+→ wait_tasks({ task_ids: [...], timeout_sec: 300 })
+```
+
+要点：
+
+- `submit_generation` 返回 `task_ids`，**必须**接着 `wait_tasks`，不要提交完就说「已生成」。
+- 一批最多 4 张（`batch` 或节点数），12GB 显存下再多就排队变慢。
+- 出图失败：先看 `wait_tasks` 返回的状态和报错；模型缺失会在返回的 `model_warnings` 里点名，把缺的模型告诉用户，不要偷偷换工作流。
+- 同一节点不要连点两次提交，会重复排队。
+
+## 四、参考图怎么给（不用让用户拖画布）
+
+`needs_image` 的工作流（首帧生视频、图片编辑、图生图、放大、多参考）都必须挂图，否则提交直接报错。
+**挂图 = 建素材节点 + 连线**：工具会自动在创作节点左边摆好素材节点（同一张图复用，不重复建），
+再用连线接到创作节点。不要用「把图写进节点参数」那种硬塞方式——画布上看不见来源，用户没法核对。
+
+**方式 A：建节点时就带图**（推荐）
+
+```
+create_gen_node({
+  kind: "video",
+  workflow_id: "minimax-h3-首帧生视频",
+  prompt: "<H3 结构提示词>",
+  image_url: "<作品地址 /api/output/...>",
+  params: { video_ratio: "9:16", duration: 5 }
+})
+```
+
+多参考就传数组，**顺序就是参考图 1、2、3…**：
+
+```
+create_gen_node({ kind: "video", workflow_id: "fasth3-omni-多参考生视频",
+                  image_urls: [主角定妆, 场景主视角, 道具] })
+```
+
+**方式 B：先建节点、后补图**
+
+```
+attach_media({ node_id, from_node_ids: ["gen:xxx", "gen:yyy"] })   // 把画布上已出图的节点连过来（顺序即 1/2/3）
+attach_media({ node_id, urls: ["<作品地址>"] })                     // 追加
+attach_media({ node_id, urls: [...], replace: true })               // 覆盖
+```
+
+图从哪来：
+
+| 来源 | 拿法 |
+|---|---|
+| 刚出的图 | `submit_generation` → `wait_tasks` 返回的 `tasks[tid].url` |
+| 项目里的作品 | `get_recent_works` → 每条带 `label` / `url` / `node_id` / `images[]` |
+| 已有画布节点 | `get_workspace` 看节点 id（带 `label`、`has_result`），直接放进 `from_node_ids` |
+
+**认图靠 label，不靠顺序**：`get_recent_works` 的 `label` 是改过的名字或文件名，`node_id` 是它在画布哪个节点上。
+
+注意：
+
+- **视频节点只能挂图片**。把 mp4 传进去会被拒，提示「参考图只能是图片」——这时先用 `video-last-frame` 取尾帧，或重新出一张首帧。
+- 对话里当附件发的图只进了对话，**不在画布也不在作品里**，不能当参考；要当参考必须先落成作品或素材。
+- 工作流有图片张数上限（首帧生视频 1 张、多参考 9 张，见 `get_workspace` 的 `images`）。
+  挂多了会被裁掉，`attach_media` / `submit_generation` 的 `warning` 会写明忽略了几张。
+- 挂完看返回的 `media_count`；`submit_generation` 会回 `media_used`，为 0 就是没挂上。
+  提交报错里出现「input 目录里找不到 / invalid image」= 图没真正传进 ComfyUI，重新挂一次再提交。
+
+## 五、参数怎么调
+
+- 尺寸：`{"ratio":"1:1","resolution":"1.5k"}`；要精确像素用 `{"custom":true,"custom_width":1200,"custom_height":1200}`（8 的倍数）
+- 张数：`batch: 1–4`
+- 步数/CFG/采样器：`get_workflow_params({workflow_id})` 看有哪些字段，`set_workflow_params({workflow_id, params})` 改
+- LoRA：`set_lora({workflow_id, lora, weight})`，可用列表在 `get_workflow_params` 里
+- 改已有节点：`update_node`（提示词/工作流）、`set_node_params`（尺寸/批量）
+
+## 六、多方案对比
+
+要同题多版：`duplicate_node({ node_id, prompts: ["A版提示词","B版提示词","C版提示词"] })`，自动排开，再逐个提交。比自己建 4 个节点省轮次。
+
+## 七、轮次预算（重要）
+
+一次对话最多 12 轮工具调用，一个节点从建到出图约占 3 轮：
+
+| 动作 | 轮次 |
+|---|---|
+| get_workspace | 1 |
+| create_gen_node ×1 | 1 |
+| submit_generation | 1 |
+| wait_tasks | 1 |
+
+所以**一轮对话最多稳妥做 2–3 张**。要做 10 张就分批，每批结束汇报「已出 X 张，要继续说继续」。
+
+## 八、报错对照
+
+| 现象 | 原因 | 怎么办 |
+|---|---|---|
+| `缺少 workflow_id` / 工作流不存在 | id 拼错或没装 | 重新 get_workspace 取准确 id |
+| `needs_image` 但没连线 | 参考图没接 | 按第四节处理 |
+| 提交后无任务 | 提示词为空或工作流不可用 | 检查 prompt、available |
+| 一直 running | 队列前面有活 / 显存不足 | 等；或降 resolution、batch 1 |
+| 出图纯噪点 | 工作流与模型不匹配 / LoRA 层数不对 | 换工作流，或把 LoRA 权重降到 0.6–0.8 |
+| 模型缺失提示 | 本机没这个模型 | 告诉用户缺哪个，去 设置 里补，别换模型凑 |

@@ -1,5 +1,5 @@
 """核心服务装配：在这里把各个独立模块接线成一台机器。"""
-from config import DEFAULT_SETTINGS, SETTINGS_FILE, ensure_dirs
+from config import DATA_DIR, DEFAULT_SETTINGS, SETTINGS_FILE, ensure_dirs
 from core.agent import Agent
 from core.ai import Assistant
 from core.asset_library import AssetLibrary
@@ -13,7 +13,9 @@ from core.images import ImageManager
 from core.monitor import SystemMonitor
 from core.progress import ComfyEventBus
 from core.projects import ProjectManager
+from core.skills import SkillLibrary
 from core.store import JsonStore
+from core.video_concat import VideoConcat
 from core.video_frames import VideoFrames
 from core.tasks import TaskManager
 from core.workflows import WorkflowManager
@@ -123,7 +125,17 @@ def build_services() -> dict:
     ai = Assistant(settings, workflows, comfy, tasks, files)
     images = ImageManager(projects)
     frames = VideoFrames(projects, files, library)
+    concat = VideoConcat(projects)
     agent = Agent(settings_store)
+    # 多会话：每个项目可以有多条对话，各自有标题 / 消息 / 更新时间
+    from core.agent_sessions import AgentSessions
+    sessions = AgentSessions()
+    agent.sessions = sessions
+    # 老的单条历史文件：第一次访问某项目时迁成一条会话（保留兼容）
+    agent.history_store = JsonStore(DATA_DIR / "agent_history.json", {"messages": [], "updated_at": 0})
+    # 技能库：Agent 按需查 SKILL.md（不提前塞进上下文）
+    skills = SkillLibrary(settings_store)
+    agent.skills = skills
     editor = ImageEditor(projects)
     monitor = SystemMonitor(comfy)
     bus = ComfyEventBus(comfy_url, client_id, tasks.on_event)
@@ -143,6 +155,7 @@ def build_services() -> dict:
         "tasks": tasks,
         "images": images,
         "frames": frames,
+        "concat": concat,
         "editor": editor,
         "stitcher": stitcher,
         "instance": instance,
@@ -152,5 +165,7 @@ def build_services() -> dict:
         "monitor": monitor,
         "ai": ai,
         "agent": agent,
+        "sessions": sessions,
+        "skills": skills,
         "bus": bus,
     }

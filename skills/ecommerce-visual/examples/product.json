@@ -1,0 +1,38 @@
+{
+  "product": {
+    "name": "哑光墨绿不锈钢保温杯 480ml",
+    "category": "杯壶 / 保温杯",
+    "sku": ["墨绿 480ml", "米白 480ml"],
+    "price_band": "89-129"
+  },
+  "facts": [
+    {"fact": "容量 480ml", "evidence": "商品参数表"},
+    {"fact": "杯身 304 不锈钢，内胆电解抛光", "evidence": "参数表 + 内壁实拍"},
+    {"fact": "弹盖式杯盖，单按钮开合", "evidence": "实拍图 2：杯盖特写"},
+    {"fact": "杯口 360° 卷边", "evidence": "实拍图 3：杯口微距"},
+    {"fact": "净重 260g", "evidence": "参数表"}
+  ],
+  "unknowns": [
+    "保温时长（无检测报告，画面与文案均不体现）",
+    "是否可放洗碗机",
+    "杯盖密封圈材质牌号"
+  ],
+  "selling_points": [
+    {"point": "单手弹盖，通勤路上能喝", "evidence": "按钮结构实拍", "visual_proof": "拇指按压瞬间的侧拍特写"},
+    {"point": "杯口卷边，饮水不割嘴", "evidence": "微距实拍", "visual_proof": "杯口 45° 微距"},
+    {"point": "哑光墨绿，不撞款", "evidence": "外观实拍", "visual_proof": "整杯正面 + 侧面色差对比"}
+  ],
+  "objections": [
+    {"objection": "会不会漏水", "answer": "杯盖内置硅胶密封圈，倒置静置不渗（用户实测）", "where": "详情第 2 屏"},
+    {"objection": "能不能保温", "answer": "资料未给检测数据，不做承诺；可说明双层结构", "where": "规格屏"}
+  ],
+  "claims_to_avoid": ["保温 24 小时", "316 医用级", "永久保温", "全网最低"],
+  "target": {
+    "platform": "闲鱼",
+    "main_images": 5,
+    "detail_screens": 5,
+    "size_main": "1200x1200",
+    "size_detail": "1088x1440"
+  },
+  "references": ["正面整杯.jpg", "杯盖特写.jpg", "杯口微距.jpg"]
+}

@@ -56,6 +56,17 @@ class CanvasLayouts:
 
         self.store.update(edit)
 
+    def rewrite_media_prefix(self, old_folder: str, new_folder: str) -> None:
+        """项目改名后把布局里存的旧作品地址前缀换掉，否则画布上的图会 404。"""
+        from core.media_paths import rewrite_tree
+        if not old_folder or old_folder == new_folder:
+            return
+
+        def edit(db):
+            db["layouts"] = rewrite_tree(db.get("layouts") or {}, old_folder, new_folder)
+
+        self.store.update(edit)
+
     def drop_many(self, project_ids) -> None:
         ids = set(project_ids or [])
         if not ids:

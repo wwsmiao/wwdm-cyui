@@ -8,8 +8,8 @@ def services() -> dict:
 
 def register_blueprints(app) -> None:
     from . import (agent_api, chat_api, files_api, generate_api, library_api,
-                   projects_api, system_api)
+                   projects_api, skills_api, system_api)
 
     for module in (projects_api, generate_api, system_api, chat_api, files_api,
-                   library_api, agent_api):
+                   library_api, agent_api, skills_api):
         app.register_blueprint(module.bp)

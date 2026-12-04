@@ -204,7 +204,12 @@ const Canvas = {
     if (!current) return this.workflowName(gen.workflow);
     const task = (State.tasks || []).find((item) => (gen.taskIds || []).includes(item.id));
     if (task && window.Works?.titleOf) return Works.titleOf(task, current);
-    return decodeURIComponent(current.split("/").pop() || "") || this.workflowName(gen.workflow);
+    const raw = current.split("/").pop() || "";
+    try {
+      return decodeURIComponent(raw) || this.workflowName(gen.workflow);
+    } catch {
+      return raw || this.workflowName(gen.workflow);
+    }
   },
 
   /* 节点对应的作品任务：先按 taskIds，再按结果地址反查（素材节点 / 旧节点没有 taskIds） */
@@ -773,36 +778,111 @@ const Canvas = {
     this.saveCamera();
   },
 
-  /* 整理：按连线深度分层，同层竖排，清掉重叠 */
+  /* 整理：按连线深度分层（从左到右读依赖），同层竖排。
+     用节点**实际渲染宽高**算间距，保证任意两个节点之间至少 GAP 像素不重叠。 */
   tidy() {
     if (!this.nodes.length) return toast("画布里还没有节点", true);
-    const depth = new Map(this.nodes.map((node) => [node.id, 0]));
-    for (let pass = 0; pass < this.nodes.length; pass += 1) {
+    this.measureNodes();
+
+    const GAP = 30;                 // 节点之间的最小间隔（像素）
+    const COL_GAP = 96;             // 列间距：留出连线折弯的空间
+    const nodes = this.nodes;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const depth = new Map(nodes.map((node) => [node.id, 0]));
+
+    // 只按「真实存在的连线」推层级，避免孤立节点被挤到很右边
+    const edges = this.edges.filter((edge) => byId.has(edge.from) && byId.has(edge.to));
+    for (let pass = 0; pass < nodes.length; pass += 1) {
       let changed = false;
-      this.edges.forEach((edge) => {
+      edges.forEach((edge) => {
         const next = (depth.get(edge.from) || 0) + 1;
-        if (next > (depth.get(edge.to) || 0) && next <= this.nodes.length) {
+        if (next > (depth.get(edge.to) || 0) && next < nodes.length) {
           depth.set(edge.to, next);
           changed = true;
         }
       });
       if (!changed) break;
     }
-    const rows = new Map();
+
+    // 分层：每列的节点按「上游平均纵坐标」排序，让线尽量少交叉
+    const columns = new Map();
+    nodes.forEach((node) => {
+      const col = depth.get(node.id) || 0;
+      if (!columns.has(col)) columns.set(col, []);
+      columns.get(col).push(node);
+    });
+    const yCenter = new Map(nodes.map((node) => [node.id, node.y + node.h / 2]));
+    [...columns.keys()].sort((a, b) => a - b).forEach((col) => {
+      const list = columns.get(col);
+      const sortKey = (node) => {
+        const ups = edges.filter((edge) => edge.to === node.id && yCenter.has(edge.from));
+        if (!ups.length) return node.y + node.h / 2;
+        return ups.reduce((sum, edge) => sum + yCenter.get(edge.from), 0) / ups.length;
+      };
+      list.sort((a, b) => sortKey(a) - sortKey(b));
+    });
+
+    // 逐列摆放：列宽取该列最宽节点，纵向从上往下堆，间距固定 GAP
     const layout = this.layout();
-    this.nodes
-      .slice()
-      .sort((a, b) => (depth.get(a.id) || 0) - (depth.get(b.id) || 0))
-      .forEach((node) => {
-        const col = Math.min(depth.get(node.id) || 0, 12);
-        const row = rows.get(col) || 0;
-        rows.set(col, row + 1);
-        layout.nodes[node.id] = { x: 46 + col * 310, y: 40 + row * 270 };
+    const startX = 60;
+    const startY = 60;
+    let cursorX = startX;
+    const maxColWidth = new Map();
+    [...columns.keys()].forEach((col) => {
+      const list = columns.get(col);
+      maxColWidth.set(col, Math.max(...list.map((node) => node.w || 304)));
+    });
+    [...columns.keys()].sort((a, b) => a - b).forEach((col) => {
+      const list = columns.get(col);
+      const colWidth = maxColWidth.get(col) || 304;
+      let cursorY = startY;
+      list.forEach((node) => {
+        const width = node.w || colWidth;
+        const height = node.h || 200;
+        // 同列靠左对齐（同一列的节点左边线对齐，看起来整齐）
+        layout.nodes[node.id] = {
+          x: Math.round(cursorX + (colWidth - width) / 2),
+          y: Math.round(cursorY),
+        };
+        node.x = layout.nodes[node.id].x;
+        node.y = layout.nodes[node.id].y;
+        cursorY += height + GAP;
       });
+      cursorX += colWidth + COL_GAP;
+    });
+
+    // 兜底去重叠：摆完后如果还有相交（极端宽节点跨列），向下推开
+    const placed = nodes.map((node) => ({ node, x: node.x, y: node.y, w: node.w || 304, h: node.h || 200 }));
+    placed.sort((a, b) => a.y - b.y);
+    for (let i = 0; i < placed.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        const a = placed[j];
+        const b = placed[i];
+        const overlapX = b.x < a.x + a.w + GAP && a.x < b.x + b.w + GAP;
+        const overlapY = b.y < a.y + a.h + GAP && a.y < b.y + b.h + GAP;
+        if (!overlapX || !overlapY) continue;
+        b.y = a.y + a.h + GAP;
+        layout.nodes[b.node.id] = { x: Math.round(b.x), y: Math.round(b.y) };
+        b.node.y = b.y;
+      }
+    }
+
     this.save();
     this.render();
     this.fit();
-    toast(`已整理 ${this.nodes.length} 个节点`);
+    toast(`已整理 ${this.nodes.length} 个节点（间距 ≥${GAP}px）`);
+  },
+
+  /* 量一遍节点的真实渲染尺寸：刚建/没渲染过的节点拿不到 DOM，用兜底尺寸 */
+  measureNodes() {
+    this.nodes.forEach((node) => {
+      const el = this.elOf(node.id);
+      if (!el) return;
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      if (width > 0) node.w = width;
+      if (height > 0) node.h = height;
+    });
   },
 
   // ---------- 连线与素材 ----------
@@ -964,8 +1044,10 @@ const Canvas = {
       y = (view.clientHeight / 2 - this.camera.y) / this.camera.zoom - 110;
     }
     const preset = options.data || {};
-    const hasMedia = (options.fromIds || [])
+    // 有图（上游连进来的，或建节点时直接挂的 refs）才默认选图生类工作流
+    const hasMedia = options.hasMedia ?? (options.fromIds || [])
       .flatMap((from) => this.refsOf(from))
+      .concat(preset.refs || [])
       .some((ref) => (ref.kind || "image") === "image");
     this.record();
     layout.gens[id] = {
@@ -1307,6 +1389,62 @@ const Canvas = {
     this.render();
     if (injected) toast("已连线：上游文本已自动传入下游提示词");
     else toast("已连线：上游素材会作为下游节点的输入");
+  },
+
+  /* 建一个素材节点（图 / 视频 / 音频），用于把「作品」摆到画布上再接给创作节点。
+     Agent 挂参考图也走这里：图必须看得见、连得上，而不是偷偷塞进节点参数。 */
+  addMediaAsset(options = {}) {
+    const layout = this.layout();
+    const ref = options.ref || { source: "input", name: String(options.name || "") };
+    if (!ref.name) return "";
+    const id = `asset:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    layout.assets[id] = {
+      id,
+      kind: options.kind || "image",
+      name: String(options.name || ref.name).slice(0, 60),
+      origin: String(options.origin || ref.name).slice(0, 120),
+      url: options.url || "",
+      ref,
+      width: Number(options.width) || 0,
+      height: Number(options.height) || 0,
+      taskId: options.taskId || "",
+    };
+    layout.nodes[id] = {
+      x: Math.round(Number(options.x) || 0),
+      y: Math.round(Number(options.y) || 0),
+    };
+    return id;
+  },
+
+  /* 静默连线（不弹 toast、不进撤销栈），给 Agent 批量挂图用；返回是否新建了连线 */
+  linkNodes(from, to) {
+    if (!from || !to || from === to) return false;
+    const layout = this.layout();
+    layout.edges = layout.edges || [];
+    if (layout.edges.some((edge) => edge.from === from && edge.to === to)) return false;
+    layout.edges.push({ from, to });
+    return true;
+  },
+
+  /* 断开某个节点上来自素材节点的连线（替换参考图时用），返回断了几条 */
+  unlinkAssets(to) {
+    const layout = this.layout();
+    const before = (layout.edges || []).length;
+    layout.edges = (layout.edges || []).filter((edge) => {
+      if (edge.to !== to) return true;
+      return !layout.assets?.[edge.from];
+    });
+    return before - layout.edges.length;
+  },
+
+  /* 画布上已经有同一个素材的节点 → 复用，避免同一张图摆一堆重复节点 */
+  findAssetNode(ref) {
+    if (!ref?.name) return "";
+    const layout = this.layout();
+    return Object.keys(layout.assets || {}).find((id) => {
+      const asset = layout.assets[id];
+      return asset?.ref?.name === ref.name && (asset.ref.source || "input") === (ref.source || "input");
+    }) || "";
   },
 
   disconnect(id) {

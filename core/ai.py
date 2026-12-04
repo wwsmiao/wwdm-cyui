@@ -18,6 +18,7 @@ import urllib.request
 from config import (DEFAULT_PROMPT_FUNCTION_TEMPLATES, DEFAULT_PROMPT_TEMPLATES,
                     PROMPT_FUNCTIONS)
 from core.comfy import ComfyError
+from core.net import open_url
 
 DEFAULT_PROMPT_TIMEOUT = 300
 FUNCTION_KEYS = ("polish", "reverse", "edit", "minimax")
@@ -249,7 +250,8 @@ class Assistant:
                      "Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=300) as response:
+            proxy = str((self.settings().get("agent") or {}).get("proxy") or "")
+            with open_url(request, timeout=300, proxy=proxy) as response:
                 data = json.loads(response.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as exc:
             detail = ""

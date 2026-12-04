@@ -88,29 +88,15 @@ class ImageManager:
     @staticmethod
     def _unlink(src: str) -> bool:
         """只删除输出目录之内的文件：新地址 /api/output/<项目_opt>/...，旧地址 /static/outputs/..."""
-        from config import DATA_DIR
+        from core.media_paths import resolve_output_file, resolve_static_output
         try:
-            if str(src).startswith("/api/output/"):
-                from urllib.parse import unquote
-                relative = unquote(str(src)[len("/api/output/"):])
-                target = DATA_DIR.joinpath(*[p for p in relative.split("/") if p]).resolve()
-                if DATA_DIR.resolve() not in target.parents:
-                    return False
-                if target.is_file():
-                    target.unlink()
-                    ImageManager._prune_empty(target.parent)
-                    return True
+            target = (resolve_output_file(src) if "/api/output/" in str(src)
+                      else resolve_static_output(src) if "/static/outputs/" in str(src) else None)
+            if not target:
                 return False
-            parts = src.strip("/").split("/")
-            if len(parts) < 3 or parts[0] != "static" or parts[1] != "outputs":
-                return False
-            target = OUTPUT_DIR.joinpath(*parts[2:]).resolve()
-            if OUTPUT_DIR.resolve() not in target.parents:
-                return False
-            if target.is_file():
-                target.unlink()
-                ImageManager._prune_empty(target.parent)
-                return True
+            target.unlink()
+            ImageManager._prune_empty(target.parent)
+            return True
         except OSError:
             pass
         return False

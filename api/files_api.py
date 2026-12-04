@@ -151,11 +151,14 @@ def assets():
 
 @bp.get("/output/<path:relative>")
 def project_output(relative):
-    """项目作品文件：data/<项目名>_opt/... 下的内容。"""
+    """项目作品文件：data/<项目名>_opt/... 下的内容。
+
+    项目改过名时历史记录还带着旧前缀，resolve_output_file 会按任务目录兜底找回来。
+    """
     from flask import send_file
-    from config import DATA_DIR
-    target = DATA_DIR.joinpath(*[p for p in relative.split("/") if p]).resolve()
-    if DATA_DIR.resolve() not in target.parents or not target.is_file():
+    from core.media_paths import resolve_output_file
+    target = resolve_output_file(relative)
+    if not target:
         return jsonify({"error": "找不到作品文件"}), 404
     return send_file(target)
 

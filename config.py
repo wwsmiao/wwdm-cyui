@@ -20,6 +20,8 @@ def project_folder_name(name: str) -> str:
 def project_output_dir(name: str) -> Path:
     return DATA_DIR / project_folder_name(name)
 WORKFLOW_DIR = BASE_DIR / "workflows"
+# 技能库：每个技能一个目录，里面至少一个 SKILL.md
+SKILLS_DIR = BASE_DIR / "skills"
 
 PROJECTS_FILE = DATA_DIR / "projects.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -89,12 +91,19 @@ DEFAULT_SETTINGS = {
         "model": "deepseek-chat",
         "temperature": 0.7,
         "system_prompt": "",
+        "proxy": "",
+        "max_rounds": 12,
     },
     "workflow_params": {},
     "prompt_workflow": "llm-qwen3vl-提示词",
     "prompt_params": {},
     "prompt_templates": DEFAULT_PROMPT_TEMPLATES,
     "prompt_function_templates": DEFAULT_PROMPT_FUNCTION_TEMPLATES,
+    # 技能库：Agent 可按需查阅的 SKILL.md 知识包（目录 skills/<id>/SKILL.md）
+    "skills": {
+        "disabled": [],                       # 停用的技能 id
+        "repo": "https://github.com/eternityspring/shuohao-skills",
+    },
 }
 
 ASPECT_RATIOS = {
@@ -122,5 +131,5 @@ DEFAULT_PARAMS = {
 
 
 def ensure_dirs() -> None:
-    for directory in (DATA_DIR, OUTPUT_DIR, WORKFLOW_DIR, WORKFLOW_DIR / "graphs"):
+    for directory in (DATA_DIR, OUTPUT_DIR, WORKFLOW_DIR, WORKFLOW_DIR / "graphs", SKILLS_DIR):
         directory.mkdir(parents=True, exist_ok=True)

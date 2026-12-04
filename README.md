@@ -16,7 +16,17 @@
 - **多模态参考**：最多 9 图 + 3 视频 + 3 音频一起喂给多参考工作流
 - **实例自适应**：换 ComfyUI 实例后模型名自动对齐（量化后缀 / 子目录前缀 / 大小写差异）；对齐不上的按你设置里选的模型走，
   缺模型只给提示、不再隐藏工作流（只有缺自定义节点才标为不可用）
-- **AI 助手**：提示词润色、单图反推、图片编辑指令、Agent 对话（支持 DeepSeek 官方 API）
+- **AI 助手**：提示词润色、单图反推、图片编辑指令、Agent 对话（支持 DeepSeek 官方 API）；
+  对话可直接拖入 / 选择文档（txt、md、docx、pdf、csv、json、srt…），后端抽成纯文本随消息发给模型，剧本动辄几万字也不用手动粘贴；
+  对话历史本地 + 服务端各存一份（`data/agent_history.json`），刷新、清缓存、换浏览器都不会丢；
+  对话历史本地 + 服务端各存一份（`data/agent_history.json`），刷新、清缓存、换浏览器都不会丢；
+  对话可直接拖入 / 选择文档（txt、md、docx、pdf、csv、json、srt…），后端抽成纯文本随消息发给模型，剧本动辄几万字也不用手动粘贴
+- **技能库**：Agent 可调用 `skills/<id>/SKILL.md` 里的成套流程；支持「套件」——多个环节技能用 frontmatter
+  `includes` 归到一个总技能下，界面上只显示一张卡片、Agent 系统提示里也只占一行；
+  例如 `studio-film`（一条龙短剧制片）就收了 7 个环节：大纲 / 角色 / 美术 / 剧本 / 站位 / 分镜 / 角色参考图；
+  设置 → 技能里可启停、从 GitHub 导入；设置 → AI Agent 里可调「工具调用轮次上限」（默认 12，用满会先收尾汇报而不是中断）
+- **一条龙出片**：给剧本 → 改编大纲 → 角色/美术/剧本 → 站位分镜 → 出角色与场景图 → 逐镜出视频 → 合成成片。
+  Agent 用 `wait_tasks` 等生成完成、按有无首帧自动选文生/首帧工作流，最后 `compose_video` 调本地 ffmpeg 拼成一条作品
 - **素材与作品**：图库、资产库、项目分组、按原图重新生成、批量下载/删除
 - **不依赖公网服务**：界面通过后端代理访问 ComfyUI，前端不直连
 
@@ -90,6 +100,10 @@ api/                  HTTP 接口（作品、生成、素材、设置、Agent…
 core/                 业务核心：任务调度、ComfyUI 客户端、实例探测、模型名解析、
                       工作流装配、图片处理、网格拼接、素材库、监控
 workflows/            每个 ComfyUI 工作流一个模块 + graphs/ 下的工作流图
+skills/               技能库：每个技能一个目录，含 SKILL.md 与 references/（Agent 按需查阅）
+core/docs.py          文档抽取：txt/md/docx/pdf/csv… → 纯文本（docx 用 zip+xml，PDF 用 pypdf）
+core/video_concat.py  多段视频按顺序拼成成片（ffmpeg：先归一分辨率/帧率/音轨，再 concat -c copy）
+core/docs.py          文档抽取：txt/md/docx/pdf/csv… → 纯文本（docx 用 zip+xml，PDF 用 pypdf）
 templates/index.html  单页界面
 static/css|js         样式与模块化前端（composer / canvas / card-menu / mask-editor …）
 data/                 项目、作品、设置（不入库）

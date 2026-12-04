@@ -82,6 +82,7 @@ async function initSettings() {
     if (btn.dataset.section === "manifest") Manifest.load().catch(() => {});
     if (btn.dataset.section === "templates") PromptTemplates.load().catch(() => {});
     if (btn.dataset.section === "prompt") PromptParams.load().catch(() => {});
+    if (btn.dataset.section === "skills") Skills.load(true).catch(() => {});
   });
 
   // 关于页：微信号 / QQ / 群号点一下就能复制

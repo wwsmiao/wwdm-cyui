@@ -5,8 +5,11 @@
 （DeepSeek、通义、月之暗面、本地 Ollama / LM Studio 都可以）。
 """
 import json
+import time
 import urllib.error
 import urllib.request
+
+from core.net import open_url
 
 DEFAULT_AGENT = {
     "enabled": True,
@@ -16,6 +19,10 @@ DEFAULT_AGENT = {
     "temperature": 0.7,
     "system_prompt": "",
     "allow_canvas": True,
+    # 外网代理：留空 = 直连（不读环境变量，避免代理端口失效后一路 10061）
+    "proxy": "",
+    # 单轮对话里最多几次「模型要工具 → 本地执行 → 结果回传」；技能要读几份细则，6 次不够
+    "max_rounds": 12,
 }
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -50,11 +57,28 @@ DEFAULT_SYSTEM_PROMPT = (
     "- 比例 / 分辨率 / 张数是节点生成参数：用 params={ratio, resolution, batch}，可选值见 generation_options。\n"
     "- LoRA 有触发词时必须写进提示词，否则风格不生效。\n"
     "- 提交前自检：提示词非空、工作流与节点类型匹配、需要参考图的已连线。\n"
+    "- 挂参考图认名字不认顺序：get_recent_works 每条带 label / node_id / images[]，"
+    "按 label 挑对图，再把 node_id 放 from_node_ids 或 url 放 urls。别猜「第几张」。\n"
+    "- 视频片段要拼成一条成片，只能用 compose_video（按镜头顺序给 task_ids）；"
+    "不要建视频节点再 attach_media 挂多段 mp4——那是多参考工作流，接不了视频。\n"
+    "- 做 MiniMax H3 系的视频（minimax-h3-首帧/多参考/首尾帧），提示词必须先经提示词技能处理："
+    "先建 kind=\"prompt\"、workflow_id=\"llm-qwen3vl-提示词\" 的节点跑出结构化文本，"
+    "再把它的原文当视频节点 prompt。H3 吃固定字段结构，随手写的自然语言会明显掉质量。\n"
+    "- 工作流有图片张数上限（首帧生视频 1 张、多参考 9 张，看 get_workspace 的 images）；"
+    "attach_media / submit_generation 返回的 warning 说被裁了几张，就按它调整，别硬塞。\n"
+    "- 技能库里有现成流程（拆角色、改编大纲、写剧本、出分镜…）时，先 read_skill 取全文再照着做，"
+    "别自己另编一套；技能里的细则按需 read_skill_file，不要一次全读。\n"
+    "- 用户给剧本/小说要做成视频时，先 read_skill studio-film：它是「一条龙制片」总流程"
+    "（大纲 → 角色/美术/剧本 → 站位分镜 → 出资产图 → 逐镜出视频 → compose_video 合成成片），"
+    "按阶段推进，每阶段汇报；一次做不完全片就停在阶段边界，让用户说「继续」。\n"
+    "- 用户要做商品图 / 主图 / 详情页 / 上新图 / 电商视觉时，先 read_skill ecommerce-visual："
+    "它按「商品分析 → 视觉策划 → 画布出图 → 质检」推进，有策划确认和样片确认两个关口，"
+    "不要跳过分析直接摇图，也不要编造商品参数。\n"
     "- 失败如实说原因并给下一步建议，不要假装成功。"
 )
 
-MAX_MESSAGES = 40          # 单次对话最多带回的历史条数
-MAX_CHARS = 12000          # 单条消息最多字符数
+MAX_MESSAGES = 80          # 单次对话最多带回的历史条数
+MAX_CHARS = 48000          # 单条消息最多字符数（上传的剧本会拼进消息，太短会被砍）
 REQUEST_TIMEOUT = 180
 
 
@@ -65,6 +89,57 @@ class AgentError(Exception):
 class Agent:
     def __init__(self, settings_store):
         self.store = settings_store
+        # 技能库由 core/__init__.py 装配进来；没装技能时保持 None，不影响对话
+        self.skills = None
+        # 对话历史落盘（data/agent_history.json）：localStorage 会被清、换端口就换 origin，
+        # 服务端存一份才扛得住刷新
+        self.history_store = None
+
+    # ---------- 对话历史 ----------
+    HISTORY_LIMIT = 20           # 只留最近 20 条
+    HISTORY_CHARS = 20000        # 单条最多存 2 万字（附件全文不入库）
+
+    def history(self) -> dict:
+        store = getattr(self, "history_store", None)
+        if store is None:
+            return {"messages": [], "updated_at": 0}
+        data = store.read()
+        return {
+            "messages": data.get("messages") or [],
+            "updated_at": float(data.get("updated_at") or 0),
+        }
+
+    def save_history(self, messages) -> dict:
+        store = getattr(self, "history_store", None)
+        if store is None:
+            raise AgentError("对话历史未启用")
+        if not isinstance(messages, list):
+            raise AgentError("messages 格式不正确")
+        cleaned = []
+        for item in messages[-self.HISTORY_LIMIT:]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            content = item.get("content")
+            if role not in ("user", "assistant") or not isinstance(content, str):
+                continue
+            text = content.strip()
+            if not text:
+                continue
+            cleaned.append({"role": role, "content": text[:self.HISTORY_CHARS]})
+        stamp = time.time()
+        store.update(lambda db: db.update({"messages": cleaned, "updated_at": stamp}))
+        return {"messages": cleaned, "updated_at": stamp}
+
+    def skills_index(self) -> str:
+        """只放技能清单（id + 一句话），全文让模型自己 read_skill 取。"""
+        lib = getattr(self, "skills", None)
+        if lib is None:
+            return ""
+        try:
+            return lib.prompt_index()
+        except Exception:
+            return ""
 
     # ---------- 配置 ----------
     def config(self, with_secret: bool = False) -> dict:
@@ -74,6 +149,7 @@ class Agent:
             if key in saved:
                 conf[key] = saved[key]
         conf["temperature"] = self._temperature(conf.get("temperature"))
+        conf["max_rounds"] = self._rounds(conf.get("max_rounds"))
         conf["enabled"] = bool(conf.get("enabled", True))
         conf["allow_canvas"] = bool(conf.get("allow_canvas", True))
         secret = str(conf.get("api_key") or "")
@@ -108,11 +184,15 @@ class Agent:
                 changes[key] = bool(value)
             elif key == "temperature":
                 changes[key] = self._temperature(value)
+            elif key == "max_rounds":
+                changes[key] = self._rounds(value)
             else:
                 changes[key] = str(value or "").strip()
         if changes.get("api_key") == "******":
             changes.pop("api_key")
-        changes["base_url"] = (changes.get("base_url") or "").rstrip("/")
+        # 只归一化真正传进来的字段：部分保存（例如只改 max_rounds）不能把没提交的地址清空
+        if "base_url" in changes:
+            changes["base_url"] = (changes.get("base_url") or "").rstrip("/")
 
         def edit(store):
             current = dict(store.get("agent") or {})
@@ -128,12 +208,12 @@ class Agent:
         url = f"{conf['base_url']}/models"
         request = urllib.request.Request(url, headers=self._headers(conf["api_key"]))
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with open_url(request, timeout=30, proxy=conf.get("proxy")) as response:
                 data = json.loads(response.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as exc:
             raise AgentError(self._http_error(exc, "拉取模型列表"))
         except (OSError, ValueError) as exc:
-            raise AgentError(f"连接 {conf['base_url']} 失败：{exc}")
+            raise AgentError(self._connect_error(conf["base_url"], conf.get("proxy"), exc))
         items = data.get("data") if isinstance(data, dict) else data
         names = []
         for item in items or []:
@@ -150,6 +230,9 @@ class Agent:
         conf = self._require(override)
         msgs = self._clean(messages)
         system = (conf.get("system_prompt") or "").strip() or DEFAULT_SYSTEM_PROMPT
+        index = self.skills_index()
+        if index:
+            system = f"{system}\n\n{index}"
         if not any(m.get("role") == "system" for m in msgs):
             msgs.insert(0, {"role": "system", "content": system})
 
@@ -163,7 +246,8 @@ class Agent:
         if isinstance(tools, list) and tools:
             body["tools"] = tools[:24]
             body["tool_choice"] = "auto"
-        data = self._post(f"{conf['base_url']}/chat/completions", body, conf["api_key"])
+        data = self._post(f"{conf['base_url']}/chat/completions", body, conf["api_key"],
+                          conf.get("proxy"))
         choices = data.get("choices") or []
         if not choices:
             raise AgentError("模型没有返回内容，请稍后再试")
@@ -212,6 +296,7 @@ class Agent:
             {"model": conf["model"], "messages": [{"role": "user", "content": "ping"}],
              "max_tokens": 8, "stream": False},
             conf["api_key"],
+            conf.get("proxy"),
         )
         return {
             "ok": True, "via": "chat",
@@ -223,7 +308,7 @@ class Agent:
     def _require(self, override: dict | None = None) -> dict:
         conf = self.config(with_secret=True)
         # 允许「还没保存就先试一下」：临时覆盖接口地址 / Key / 模型
-        for key in ("base_url", "api_key", "model"):
+        for key in ("base_url", "api_key", "model", "proxy"):
             value = (override or {}).get(key)
             if isinstance(value, str) and value.strip() and value.strip() != "******":
                 conf[key] = value.strip().rstrip("/")
@@ -239,18 +324,26 @@ class Agent:
     def _headers(api_key: str) -> dict:
         return {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
 
-    def _post(self, url: str, body: dict, api_key: str) -> dict:
+    def _post(self, url: str, body: dict, api_key: str, proxy: str = "") -> dict:
         request = urllib.request.Request(
             url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
             method="POST", headers=self._headers(api_key),
         )
         try:
-            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            with open_url(request, timeout=REQUEST_TIMEOUT, proxy=proxy) as response:
                 return json.loads(response.read().decode("utf-8", "ignore"))
         except urllib.error.HTTPError as exc:
             raise AgentError(self._http_error(exc, "对话接口"))
         except (OSError, ValueError) as exc:
-            raise AgentError(f"请求失败：{exc}")
+            raise AgentError(self._connect_error(url.rsplit("/chat", 1)[0], proxy, exc))
+
+    @staticmethod
+    def _connect_error(base: str, proxy: str, exc: Exception) -> str:
+        """连不上时给出可操作的原因：多半是代理端口没了，而不是接口挂了。"""
+        text = f"连接 {base or '接口地址'} 失败：{exc}"
+        if proxy:
+            return f"{text}（当前设置走代理 {proxy}，确认它开着，或把代理留空走直连）"
+        return f"{text}（已直连、未使用代理；若本机必须通过代理上网，到 设置 → AI Agent 填代理地址）"
 
     @staticmethod
     def _http_error(exc: urllib.error.HTTPError, where: str) -> str:
@@ -271,6 +364,15 @@ class Agent:
         except (TypeError, ValueError):
             return DEFAULT_AGENT["temperature"]
         return max(0.0, min(2.0, round(number, 2)))
+
+    @staticmethod
+    def _rounds(value) -> int:
+        """工具调用轮次上限：技能常常要读几份细则，下限 4、上限 40。"""
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError):
+            return DEFAULT_AGENT["max_rounds"]
+        return max(4, min(40, number))
 
     @staticmethod
     def _clean(messages) -> list:

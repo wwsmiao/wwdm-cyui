@@ -3,7 +3,10 @@ const Agent = {
   cfg: null,
   messages: [],
   pendingImages: [],
+  pendingDocs: [],          // 上传的文档（txt/md/docx/pdf…）：{name, chars, text, note}
   busy: false,
+  stopping: false,          // 用户点了停止：本轮立刻收尾，不再多发一轮请求
+  chatAbort: null,          // 正在飞的 /api/agent/chat 请求
   opened: false,
   mode: "dock",           // dock | full
   width: 420,
@@ -19,6 +22,17 @@ const Agent = {
     { title: "分镜脚本", desc: "把一句话拆成三个镜头节点", art: "🎬", tint: "linear-gradient(140deg,#2a2a3a,#7a4a8f)", prompt: "把我接下来这句话拆成三个镜头的视频创作节点，排成一排并各自写好镜头提示词：" },
   ],
   visibleSkills: [],
+  sessionId: "",             // 当前会话 id（服务端会话，跟着项目走）
+  sessionTitle: "",
+  sessions: [],              // 当前项目的历史对话列表
+  historyPicked: new Set(),  // 历史面板里勾选的会话
+  historyProject: "",        // 上一次同步用的项目 id：切项目要重新拉会话
+  archiveDocChars: 12000,   // 历史里单份附件最多存这么多字：本地 localStorage / 服务端各一份，太大装不下
+
+  /* 本地缓存的键：按项目分，换项目不会串味 */
+  historyCacheKey() {
+    return `wwdm-agent-history:${State?.activeId || "default"}`;
+  },
 
   /* ---------------- 初始化 ---------------- */
   init() {
@@ -33,8 +47,15 @@ const Agent = {
     this.bindPanel();
     this.bindSettings();
     this.restoreLayout();
+    this.restoreHistory();
     this.renderWelcome();
-    this.loadConfig();
+    this.loadConfig().then(() => this.syncServerHistory());
+    // 刷新前正开着面板：等配置回来再打开，避免「记录其实在、界面却收着」
+    if (localStorage.getItem("wwdm-agent-open") === "1") {
+      setTimeout(() => {
+        if (this.cfg?.enabled !== false) this.openPanel();
+      }, 260);
+    }
   },
 
   async loadConfig() {
@@ -114,11 +135,24 @@ const Agent = {
   /* ---------------- 面板 ---------------- */
   bindPanel() {
     $("#agentClose").addEventListener("click", () => this.close());
+    $("#agentNewChat")?.addEventListener("click", () => this.resetChat());
+    $("#agentHistory")?.addEventListener("click", () => this.toggleHistory());
+    $("#agentHistoryClose")?.addEventListener("click", () => this.closeHistory());
+    $("#agentHistoryAll")?.addEventListener("click", () => this.toggleHistoryAll());
+    $("#agentHistoryDelete")?.addEventListener("click", () => this.deletePickedSessions());
+    // 点面板外面 / 按 Esc 收起历史列表（历史是浮层，不该挡住对话）
+    document.addEventListener("pointerdown", (event) => {
+      const pop = $("#agentHistoryPop");
+      if (!pop || pop.hidden) return;
+      if (pop.contains(event.target) || event.target.closest?.("#agentHistory")) return;
+      this.closeHistory();
+    }, true);
     $("#agentToggleFull").addEventListener("click", () => this.setMode(this.mode === "full" ? "dock" : "full"));
-    $("#agentSend").addEventListener("click", () => this.send());
+    // 同一个按钮：空闲时发送，运行中变成「停止」，点了立刻中断本轮（省 token）
+    $("#agentSend").addEventListener("click", () => (this.busy ? this.stop() : this.send()));
     $("#agentInputExpand").addEventListener("click", () => this.setMode("full"));
     $("#agentAttachBtn").addEventListener("click", () => $("#agentFile").click());
-    // 工具行：Skills（今晚只做入口文案，技能体系待接入）/ 语音 / 模型标签
+    // 工具行：技能库入口 / 语音 / 模型标签
     $(".agent-tools")?.addEventListener("click", (event) => {
       const tool = event.target.closest("[data-agent-tool]");
       if (!tool) return;
@@ -127,8 +161,24 @@ const Agent = {
     });
     $("#agentModelTag")?.addEventListener("click", () => this.openSettings());
     $("#agentFile").addEventListener("change", (event) => {
-      this.addImages([...(event.target.files || [])]);
+      this.addFiles([...(event.target.files || [])]);
       event.target.value = "";
+    });
+    // 拖文件到面板里也能加（剧本常是拖进来的）
+    ["dragover", "dragenter"].forEach((type) => this.panel.addEventListener(type, (event) => {
+      if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
+      event.preventDefault();
+      this.panel.classList.add("dropping");
+    }));
+    this.panel.addEventListener("dragleave", (event) => {
+      if (event.target === this.panel) this.panel.classList.remove("dropping");
+    });
+    this.panel.addEventListener("drop", (event) => {
+      const files = [...(event.dataTransfer?.files || [])];
+      if (!files.length) return;
+      event.preventDefault();
+      this.panel.classList.remove("dropping");
+      this.addFiles(files);
     });
     $("#agentInput").addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -138,10 +188,11 @@ const Agent = {
     });
     $("#agentInput").addEventListener("input", () => this.autosize());
     $("#agentInput").addEventListener("paste", (event) => {
-      const files = [...(event.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+      const files = [...(event.clipboardData?.files || [])]
+        .filter((f) => f.type.startsWith("image/") || /^(text\/|application\/(pdf|json|msword|vnd\.openxmlformats))/.test(f.type || ""));
       if (!files.length) return;
       event.preventDefault();
-      this.addImages(files);
+      this.addFiles(files);
     });
     this.body.addEventListener("click", (event) => {
       const skill = event.target.closest("[data-skill]");
@@ -161,7 +212,9 @@ const Agent = {
       if (event.target === this.layer && this.mode === "full") this.setMode("dock");
     });
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && this.opened && event.target.closest("#agentPanel, #agentInput")) this.close();
+      if (event.key !== "Escape") return;
+      if (!$("#agentHistoryPop")?.hidden) return this.closeHistory();   // 先收浮层，再收面板
+      if (this.opened && event.target.closest("#agentPanel, #agentInput")) this.close();
     });
     this.bindResize();
   },
@@ -195,10 +248,19 @@ const Agent = {
     try {
       const pos = JSON.parse(localStorage.getItem("wwdm-agent-orb") || "null");
       if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-        this.orb.style.left = `${pos.x}px`;
-        this.orb.style.top = `${pos.y}px`;
+        // 上次可能是在更大的窗口里拖的，直接还原会把球放到视口外（看起来就是「Agent 消失了」）
+        const size = this.orb.offsetWidth || 54;
+        const maxX = Math.max(6, window.innerWidth - size - 6);
+        const maxY = Math.max(6, window.innerHeight - size - 6);
+        const x = Math.min(maxX, Math.max(6, pos.x));
+        const y = Math.min(maxY, Math.max(6, pos.y));
+        this.orb.style.left = `${x}px`;
+        this.orb.style.top = `${y}px`;
         this.orb.style.right = "auto";
         this.orb.style.bottom = "auto";
+        if (x !== pos.x || y !== pos.y) {
+          localStorage.setItem("wwdm-agent-orb", JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+        }
       }
     } catch { /* 位置坏了就用默认位置 */ }
     const width = Number(localStorage.getItem("wwdm-agent-width")) || 420;
@@ -213,14 +275,18 @@ const Agent = {
 
   openPanel() {
     this.opened = true;
+    try { localStorage.setItem("wwdm-agent-open", "1"); } catch { /* 忽略 */ }
     this.orb.classList.add("away");
     this.layer.hidden = false;
     requestAnimationFrame(() => this.layer.classList.add("open"));
     if (!this.messages.length) this.renderWelcome();
+    // 每次打开都对一次会话：切过项目、或在别处改过历史，这里跟服务端对齐
+    this.syncServerHistory();
     setTimeout(() => this.input.focus(), 260);
   },
 
   close() {
+    try { localStorage.removeItem("wwdm-agent-open"); } catch { /* 忽略 */ }
     this.stopVoice();
     try { window.speechSynthesis?.cancel(); } catch { /* 忽略 */ }
     this.opened = false;
@@ -241,10 +307,7 @@ const Agent = {
 
   /* 技能库入口：今晚只做入口，技能体系下一版接 */
   openSkills() {
-    Dialog.info({
-      title: "技能库（准备中）",
-      message: "技能库还在准备中，下一版接入。\n现在直接说需求就行，我可以帮你在画布上建节点、配工作流、调 LoRA、提交生成。",
-    });
+    this.openSettings("skills");
   },
 
   /* ---------------- 语音对话 ---------------- */
@@ -348,12 +411,12 @@ const Agent = {
     } catch { /* 浏览器不支持就静默 */ }
   },
 
-  openSettings() {
+  openSettings(section = "agent") {
     this.close();
     $("#settingsBtn")?.click();
     setTimeout(() => {
       $$("#settingsMenu button").forEach((btn) => {
-        if (btn.dataset.section === "agent") btn.click();
+        if (btn.dataset.section === section) btn.click();
       });
     }, 120);
   },
@@ -431,14 +494,82 @@ const Agent = {
     this.renderAttachments();
   },
 
+  /* ---------------- 附件：图片 + 文档 ---------------- */
+  async addFiles(files) {
+    const images = files.filter((file) => (file.type || "").startsWith("image/"));
+    const docs = files.filter((file) => !(file.type || "").startsWith("image/"));
+    if (images.length) await this.addImages(images);
+    if (docs.length) await this.addDocs(docs);
+  },
+
+  /* 文档：交给后端抽文本（txt/md/docx/pdf/csv/json…），文字随消息一起发给模型 */
+  async addDocs(files) {
+    for (const file of files.slice(0, 3)) {
+      if (file.size > 20 * 1024 * 1024) {
+        toast(`${file.name} 超过 20MB，先精简一下`, true);
+        continue;
+      }
+      const chip = this.appendDocChip(file.name);
+      try {
+        const doc = await API.agentExtract(file);
+        if (this.pendingDocs.some((item) => item.name === doc.name && item.chars === doc.chars)) {
+          chip?.remove();
+          toast(`「${doc.name}」已经加过了`);
+          continue;
+        }
+        this.pendingDocs.push({
+          name: doc.name, chars: doc.chars, text: doc.text, note: doc.note, kind: doc.kind,
+        });
+        if (doc.note) toast(doc.note);
+      } catch (error) {
+        chip?.remove();
+        toast(`${file.name}：${error.message}`, true);
+      } finally {
+        chip?.remove();
+        this.renderAttachments();
+      }
+    }
+  },
+
+  /* 解析期间的占位条，避免用户以为没反应 */
+  appendDocChip(name) {
+    const box = $("#agentAttach");
+    box.hidden = false;
+    const chip = document.createElement("span");
+    chip.className = "doc-chip loading";
+    chip.innerHTML = `${icon("file-plus", "tiny")}<b>${escapeHtml(name)}</b><em>解析中…</em>`;
+    box.appendChild(chip);
+    return chip;
+  },
+
   renderAttachments() {
     const box = $("#agentAttach");
-    box.hidden = !this.pendingImages.length;
-    box.innerHTML = this.pendingImages.map((url, index) => `
-      <span class="thumb">
-        <img src="${url}" alt="">
-        <button data-drop-image="${index}" title="移除">${icon("close")}</button>
-      </span>`).join("");
+    const total = this.pendingImages.length + this.pendingDocs.length;
+    box.hidden = !total;
+    if (!total) {
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = [
+      ...this.pendingDocs.map((doc, index) => `
+        <span class="doc-chip" title="${escapeHtml(doc.name)}">
+          ${icon("file-plus", "tiny")}
+          <b>${escapeHtml(doc.name)}</b>
+          <em>${this.sizeLabel(doc.chars)}字</em>
+          <button data-drop-doc="${index}" title="移除">${icon("close")}</button>
+        </span>`),
+      ...this.pendingImages.map((url, index) => `
+        <span class="thumb">
+          <img src="${url}" alt="">
+          <button data-drop-image="${index}" title="移除">${icon("close")}</button>
+        </span>`),
+    ].join("");
+    $$("[data-drop-doc]", box).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.pendingDocs.splice(Number(btn.dataset.dropDoc), 1);
+        this.renderAttachments();
+      });
+    });
     $$("[data-drop-image]", box).forEach((btn) => {
       btn.addEventListener("click", () => {
         this.pendingImages.splice(Number(btn.dataset.dropImage), 1);
@@ -447,11 +578,33 @@ const Agent = {
     });
   },
 
+  sizeLabel(chars) {
+    const n = Number(chars) || 0;
+    return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+  },
+
+  /* 拼给模型的一整段文字：正文 + 各附件全文（用醒目标记括起来） */
+  composeWithDocs(text, docs) {
+    if (!docs.length) return text;
+    const blocks = docs.map((doc) =>
+      `【附件：${doc.name}（${doc.chars} 字）】\n<<<\n${doc.text}\n>>>`);
+    return `${text}\n\n${blocks.join("\n\n")}`;
+  },
+
+  /* 气泡里不要把整份剧本铺出来：只显示正文 + 附件名 */
+  splitAttachments(text) {
+    const raw = typeof text === "string" ? text : String(text?.find?.((p) => p.type === "text")?.text || "");
+    const at = raw.indexOf("\n\n【附件：");
+    if (at < 0) return { body: raw, docs: [] };
+    const docs = [...raw.matchAll(/【附件：(.+?)（(\d+) 字）】/g)].map((m) => ({ name: m[1], chars: Number(m[2]) }));
+    return { body: raw.slice(0, at), docs };
+  },
+
   /* ---------------- 对话 ---------------- */
   async send() {
     const text = this.input.value.trim();
     if (this.busy) return;
-    if (!text && !this.pendingImages.length) return;
+    if (!text && !this.pendingImages.length && !this.pendingDocs.length) return;
     if (!this.configured()) {
       return Dialog.warn({
         title: "还没接入模型",
@@ -459,21 +612,30 @@ const Agent = {
       });
     }
     const images = [...this.pendingImages];
+    const docs = [...this.pendingDocs];
+    const fallback = docs.length
+      ? "我上传了文档，先通读，再按我接下来说的要求处理。"
+      : "看看这些图，给我一些创作建议。";
+    const merged = this.composeWithDocs(text || fallback, docs);
     const content = images.length
-      ? [{ type: "text", text: text || "看看这些图，给我一些创作建议。" },
+      ? [{ type: "text", text: merged },
          ...images.map((url) => ({ type: "image_url", image_url: { url } }))]
-      : text;
+      : merged;
 
     this.messages.push({ role: "user", content });
     this.input.value = "";
     this.pendingImages = [];
+    this.pendingDocs = [];
     this.renderAttachments();
     this.autosize();
     this.renderMessages();
+    // 先把「我发了什么」存下来：模型还没回就刷新 / 被中断时，至少不会连提问都丢
+    this.saveHistory();
 
     this.busy = true;
+    this.stopping = false;
     this.orb.classList.add("thinking");
-    $("#agentSend").disabled = true;
+    this.setRunning(true);
     const bubble = this.appendPending();
     try {
       const result = await this.runAgentLoop();
@@ -483,13 +645,42 @@ const Agent = {
       if (result.model) $("#agentHeadModel").textContent = result.model;
       this.saveHistory();
     } catch (error) {
-      bubble.innerHTML = `<p style="color:#e29a9a">${escapeHtml(error.message)}</p>`;
-      this.messages.pop();
+      if (error?.aborted || this.stopping) {
+        // 中断不是失败：已经做过的步骤都保留，只把这一轮停掉
+        bubble.innerHTML = `<p class="agent-aborted">已停止这一轮。已完成的画布操作和作品都在，随时可以继续。</p>`;
+        this.saveHistory();
+      } else {
+        bubble.innerHTML = `<p style="color:#e29a9a">${escapeHtml(error.message)}</p>`;
+        // 别 pop：失败时只 push 过用户消息，pop 会把「刚上传的剧本 + 提问」一起删掉
+        this.persistHistory();
+      }
     } finally {
       this.busy = false;
+      this.stopping = false;
+      this.chatAbort = null;
       this.orb.classList.remove("thinking");
-      $("#agentSend").disabled = false;
+      this.setRunning(false);
     }
+  },
+
+  /* 发送按钮的两副面孔：空闲=发送，运行中=停止 */
+  setRunning(on) {
+    const btn = $("#agentSend");
+    if (!btn) return;
+    btn.classList.toggle("stopping", !!on);
+    btn.disabled = false;   // 运行中也要可点：这一下就是「停止」
+    btn.title = on ? "停止（中断这一轮，保 token；已完成的步骤保留）" : "发送";
+    btn.querySelector("use")?.setAttribute("href", on ? "#i-stop" : "#i-send");
+  },
+
+  /* 用户点停止：掐掉在飞的请求 + 让工具循环立刻收手 */
+  stop() {
+    if (!this.busy) return;
+    this.stopping = true;
+    try { this.chatAbort?.abort(); } catch { /* 已经结束就无所谓 */ }
+    window.AgentTools?.abort?.();
+    $("#agentSend").title = "正在停止…";
+    toast("已中断本轮", true);
   },
 
   /* 是否启用画布工具（设置里可以关掉） */
@@ -499,29 +690,86 @@ const Agent = {
 
   /* 多轮工具循环：模型要工具 → 本地执行 → 结果回传 → 继续，直到它给出最终回答 */
   async runAgentLoop() {
-    const convo = this.messages.slice(-24);
+    const convo = this.contextMessages();
     const tools = this.toolsEnabled() ? AgentTools.declare() : undefined;
+    const limit = this.roundLimit();
     let model = "";
-    for (let round = 0; round < 6; round += 1) {
-      const res = await API.agentChat(convo, tools);
+    // 只读工具重复调用没有意义（模型想二刷同一份细则时纯浪费轮次），第二次起直接告诉它别再读
+    const readOnly = new Set(["list_skills", "read_skill", "read_skill_file"]);
+    const seen = new Map();
+    window.AgentTools?.resume?.();
+    for (let round = 0; round < limit; round += 1) {
+      if (this.stopping) throw this.abortError();
+      this.chatAbort = new AbortController();
+      const res = await API.agentChat(convo, tools, { signal: this.chatAbort.signal });
+      this.chatAbort = null;
       model = res.model || model;
       const calls = res.tool_calls || [];
       if (!calls.length) return { reply: res.reply || "（没有内容）", model };
       convo.push({ role: "assistant", content: res.reply || "", tool_calls: calls });
       for (const call of calls) {
+        if (this.stopping) throw this.abortError();
         const name = call.function?.name || "";
         const args = this.parseArgs(call.function?.arguments);
         const row = this.appendStep(`正在${this.toolLabel(name)}…`, "busy");
-        const result = await AgentTools.run(name, args);
+        const key = `${name}:${JSON.stringify(args)}`;
+        const times = seen.get(key) || 0;
+        seen.set(key, times + 1);
+        let result;
+        if (times > 0 && readOnly.has(name)) {
+          result = { ok: true, repeated: true,
+            note: "同一个工具同样的参数刚调用过，内容就是上一条结果，不要重复读；换 skill_id / path，或直接按已读到的内容给结论。" };
+        } else {
+          result = await AgentTools.run(name, args);
+        }
+        if (this.stopping) throw this.abortError();
         this.finishStep(row, name, result);
+        // 技能正文上万字、画布现场带 28 个工作流，3500/4000 都会砍半，模型只能再查一遍；按工具分档
+        const budget = name.startsWith("read_skill") ? 11000
+          : (name === "get_workspace" || name === "get_workflow_params") ? 9000
+            : 4000;
         convo.push({
           role: "tool",
           tool_call_id: call.id,
-          content: JSON.stringify(result).slice(0, 3500),
+          content: JSON.stringify(result).slice(0, budget),
         });
       }
     }
-    return { reply: "工具调用轮次到上限了，先停在当前状态。要不要我汇报一下已经做完的部分？", model };
+    // 用满轮次：带着已有材料收个尾，而不是甩一句「到上限了」把用户晾着
+    return { reply: await this.wrapUp(convo, limit), model, finished: true };
+  },
+
+  /* 中断信号：跟网络失败区分开，上层按「已停止」处理而不是报错 */
+  abortError() {
+    const error = new Error("已停止");
+    error.aborted = true;
+    return error;
+  },
+
+  /* 工具轮次用尽后的收尾：不再给工具，让模型把已完成的讲清楚 */
+  async wrapUp(convo, limit) {
+    const nudge = `[系统提示] 本轮工具调用已达 ${limit} 次上限，无法再调工具。`
+      + "请基于上面已经拿到的信息直接给出最终答复：先说已完成的部分和产出（文件/节点/参数），"
+      + "再说还差什么、下一步建议，最后一行注明「要继续做就说继续」。";
+    try {
+      this.chatAbort = new AbortController();
+      const res = await API.agentChat([...convo.slice(-30), { role: "user", content: nudge }],
+        undefined, { signal: this.chatAbort.signal });
+      this.chatAbort = null;
+      const text = (res.reply || "").trim();
+      if (text) return text;
+    } catch (error) {
+      if (error?.aborted) throw error;
+      /* 收尾也失败就退回静态说明，至少不吞掉已完成的步骤 */
+    }
+    return `工具调用用满了 ${limit} 轮，先停在这里。上面每一步的结果都还在，要继续就说「继续」。`;
+  },
+
+  /* 工具轮次上限：设置里可改（4–40），默认 12 轮够读技能 + 查现场 + 落画布 */
+  roundLimit() {
+    const raw = Number(this.cfg?.max_rounds);
+    if (!Number.isFinite(raw)) return 12;
+    return Math.max(4, Math.min(40, Math.round(raw)));
   },
 
   parseArgs(raw) {
@@ -542,6 +790,9 @@ const Agent = {
       update_node: "修改节点",
       submit_generation: "提交生成",
       arrange_canvas: "整理画布",
+      list_skills: "查看技能库",
+      read_skill: "查阅技能说明",
+      read_skill_file: "查阅技能细则",
     }[name] || `执行 ${name}`;
   },
 
@@ -569,10 +820,364 @@ const Agent = {
     label.textContent = `${ok ? "已完成" : "失败"}·${this.toolLabel(name).replace(/^正在/, "")}${detail}`;
   },
 
-  /* 历史只存对话文本（工具过程不入历史，需要时模型自己 get_workspace 查） */
+  /* 历史只存对话文本（工具过程不入历史，需要时模型自己 get_workspace 查）。
+     注意：这里生成的是「存档副本」，绝不能回写 this.messages——
+     回写会把刚发出的附件正文删掉，模型当场就看不到剧本了。 */
+  archiveMessages() {
+    return this.messages
+      .filter((msg) => msg.role === "user" || msg.role === "assistant")
+      .map((msg) => {
+        const text = typeof msg.content === "string"
+          ? msg.content
+          : String(msg.content.find((part) => part.type === "text")?.text || "");
+        // 图片是 data URL、动辄几 MB，不进存档；附件正文留一份截断版，刷新后还能接着做
+        return { role: msg.role, content: msg.role === "user" ? this.clipAttachments(text) : text };
+      })
+      .filter((msg) => msg.content.trim())
+      .slice(-20);
+  },
+
+  /* 附件正文超长时截断（标记留着，恢复后气泡照样显示附件名和字数） */
+  clipAttachments(text) {
+    const limit = this.archiveDocChars || 12000;
+    return String(text || "").replace(
+      /【附件：(.+?)（(\d+) 字）】\n<<<\n([\s\S]*?)\n>>>/g,
+      (whole, name, chars, body) => {
+        if (body.length <= limit) return whole;
+        return `【附件：${name}（${chars} 字）】\n<<<\n${body.slice(0, limit)}` +
+          `\n…（原文 ${chars} 字，存档只保留前 ${limit} 字）\n>>>`;
+      },
+    );
+  },
+
+  /* 发给模型的上下文：只让最近一份带附件的消息保留全文，更早的收成一句说明；
+     否则多轮之后每轮都重发整部剧本，token 全烧在重复内容上。 */
+  contextMessages() {
+    const list = this.messages.slice(-24);
+    let kept = false;
+    const out = [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const msg = list[i];
+      const hasDocs = msg.role === "user" && typeof msg.content === "string"
+        && msg.content.includes("【附件：");
+      if (hasDocs && kept) {
+        out.push({ role: msg.role, content: this.stripAttachmentBodies(msg.content) });
+      } else {
+        if (hasDocs) kept = true;
+        out.push(msg);
+      }
+    }
+    return out.reverse();
+  },
+
+  stripAttachmentBodies(text) {
+    return String(text || "").replace(
+      /【附件：(.+?)（(\d+) 字）】\n<<<\n[\s\S]*?\n>>>/g,
+      "【附件：$1（$2 字）全文已在上一条消息给过，不再重复】",
+    );
+  },
+
   saveHistory() {
-    const history = this.messages.filter((msg) => msg.role === "user" || msg.role === "assistant");
-    this.messages = history.slice(-20);
+    this.persistHistory(this.archiveMessages());
+  },
+
+  /* 本地缓存 + 服务端各存一份：localStorage 会被清、换端口就换 origin，服务端那份才是兜底 */
+  persistHistory(messages) {
+    const list = (Array.isArray(messages) ? messages : this.archiveMessages()).slice(-20);
+    const stamp = Date.now();
+    this.historyStamp = stamp;
+    try {
+      localStorage.setItem(this.historyCacheKey(), JSON.stringify({
+        messages: list, updated_at: stamp, session_id: this.sessionId || "",
+      }));
+    } catch { /* 超配额就只保内存里的，不影响当次对话 */ }
+    const pid = State?.activeId || "";
+    const save = this.sessionId
+      ? API.saveAgentSession(this.sessionId, pid, list)
+      : API.saveAgentHistory(list, pid);
+    save.then((data) => {
+      // 服务端可能新建了一条会话：记住 id，后面就写进同一条
+      if (data?.id && !this.sessionId) this.sessionId = data.id;
+      if (data?.title && !this.sessionTitle) this.sessionTitle = data.title;
+    }).catch(() => {});
+  },
+
+  localHistory() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(this.historyCacheKey()) || "null");
+      if (Array.isArray(raw)) return { messages: raw, updated_at: 0, session_id: "" };   // 旧格式
+      const messages = Array.isArray(raw?.messages) ? raw.messages : [];
+      return {
+        messages,
+        updated_at: Number(raw?.updated_at) || 0,
+        session_id: String(raw?.session_id || ""),
+      };
+    } catch {
+      return { messages: [], updated_at: 0, session_id: "" };
+    }
+  },
+
+  cleanMessages(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((msg) => msg && (msg.role === "user" || msg.role === "assistant") && typeof msg.content === "string")
+      .slice(-20);
+  },
+
+  restoreHistory() {
+    const local = this.localHistory();
+    this.messages = this.cleanMessages(local.messages);
+    this.historyStamp = local.updated_at;
+    this.sessionId = local.session_id || "";
+    if (this.messages.length) this.renderMessages();
+  },
+
+  /* 切项目时被 Projects.load 调用：让对话跟着项目换，别串味 */
+  onProjectChanged() {
+    if (this.busy) return;
+    if (this.historyProject === (State?.activeId || "")) return;
+    this.syncServerHistory();
+  },
+
+  /* 服务端会话：项目切换或刷新后以服务端「当前会话」为准 */
+  async syncServerHistory() {
+    const pid = State?.activeId || "";
+    if (this.historyProject && this.historyProject !== pid) {
+      // 换了项目：先清屏，避免把上一个项目的对话带过来
+      this.messages = [];
+      this.sessionId = "";
+      this.sessionTitle = "";
+      if (!this.busy) {
+        this.body.innerHTML = "";
+        this.renderWelcome();
+      }
+    }
+    this.historyProject = pid;
+    try {
+      const list = await API.agentSessions(pid);
+      this.sessions = list.sessions || [];
+      let active = list.active_id || "";
+      // 服务端一条都没有、本地却有内容：把它迁成一条会话，别让老记录白丢
+      if (!active && this.messages.length && !this.busy) {
+        const made = await API.createAgentSession(pid, this.messages.length ? "" : "新对话");
+        active = made?.id || "";
+        if (active) {
+          await API.saveAgentSession(active, pid, this.archiveMessages()).catch(() => {});
+          this.sessions = (await API.agentSessions(pid))?.sessions || this.sessions;
+        }
+      }
+      if (!active) return;
+      this.sessionId = active;
+      const full = await API.agentSession(active, pid);
+      if (this.busy) return;
+      const messages = this.cleanMessages(full.messages);
+      this.sessionTitle = full.title || "";
+      const remote = Number(full.updated_at) || 0;
+      // 服务端有内容就以它为准确（换浏览器 / 清缓存后也能恢复）；本地更全时保留本地
+      if (messages.length && (messages.length >= this.messages.length || remote >= (this.historyStamp || 0))) {
+        this.messages = messages;
+        this.historyStamp = remote;
+        this.renderMessages();
+      }
+    } catch { /* 服务端不可用就继续用本地那份 */ }
+  },
+
+  /* 新对话：另起一条会话，旧对话留在历史里（画布节点/作品不受影响） */
+  async resetChat() {
+    if (this.busy) return toast("等这一轮结束再开新对话", true);
+    const pid = State?.activeId || "";
+    try {
+      const made = await API.createAgentSession(pid);
+      this.sessionId = made?.id || "";
+      this.sessionTitle = "";
+      this.messages = [];
+      this.historyStamp = 0;
+      try { localStorage.removeItem(this.historyCacheKey()); } catch { /* 忽略 */ }
+      this.body.innerHTML = "";
+      this.renderWelcome();
+      this.closeHistory();
+      await this.refreshSessions();
+    } catch (error) {
+      toast(`新对话没建成：${error.message}`, true);
+    }
+  },
+
+  /* ---------------- 历史对话 ---------------- */
+  async toggleHistory() {
+    const pop = $("#agentHistoryPop");
+    if (!pop) return;
+    if (!pop.hidden) return this.closeHistory();
+    pop.hidden = false;
+    this.historyPicked.clear();
+    await this.refreshSessions();
+    this.renderHistory();
+  },
+
+  closeHistory() {
+    const pop = $("#agentHistoryPop");
+    if (pop) pop.hidden = true;
+    this.historyPicked.clear();
+  },
+
+  async refreshSessions() {
+    try {
+      const data = await API.agentSessions(State?.activeId || "");
+      this.sessions = data.sessions || [];
+      if (!this.sessionId) this.sessionId = data.active_id || "";
+      const current = this.sessions.find((item) => item.id === this.sessionId);
+      if (current) this.sessionTitle = current.title;
+    } catch { /* 离线就看本地缓存 */ }
+    return this.sessions;
+  },
+
+  renderHistory() {
+    const list = $("#agentHistoryList");
+    const count = $("#agentHistoryCount");
+    const del = $("#agentHistoryDelete");
+    const all = $("#agentHistoryAll");
+    if (!list) return;
+    const rows = this.sessions || [];
+    if (count) count.textContent = rows.length ? `${rows.length} 条` : "";
+    if (del) {
+      del.disabled = this.historyPicked.size === 0;
+      del.textContent = this.historyPicked.size ? `删除(${this.historyPicked.size})` : "删除";
+    }
+    if (all) all.textContent = rows.length && this.historyPicked.size === rows.length ? "取消全选" : "全选";
+    if (!rows.length) {
+      list.innerHTML = `<div class="agent-history-empty">这个项目还没有历史对话</div>`;
+      return;
+    }
+    list.innerHTML = rows.map((row) => {
+      const active = row.id === this.sessionId;
+      const picked = this.historyPicked.has(row.id);
+      const when = this.historyTime(row.updated_at);
+      const sub = [row.count ? `${row.count} 条消息` : "空对话", when, row.preview]
+        .filter(Boolean).join(" · ");
+      return `
+        <div class="agent-history-row ${active ? "active" : ""} ${picked ? "picked" : ""}" data-session="${row.id}">
+          <span class="box" data-pick="${row.id}">${picked ? "✓" : ""}</span>
+          <div class="meta">
+            <div class="title">${escapeHtml(row.title || "新对话")}</div>
+            <div class="sub">${escapeHtml(sub)}</div>
+          </div>
+          <div class="act">
+            <button data-rename="${row.id}" title="重命名">${icon("edit")}</button>
+            <button data-drop="${row.id}" title="删除这条">${icon("trash")}</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    list.onclick = (event) => {
+      const box = event.target.closest("[data-pick]");
+      if (box) {
+        event.stopPropagation();
+        const id = box.dataset.pick;
+        if (this.historyPicked.has(id)) this.historyPicked.delete(id);
+        else this.historyPicked.add(id);
+        return this.renderHistory();
+      }
+      const rename = event.target.closest("[data-rename]");
+      if (rename) { event.stopPropagation(); return this.renameSession(rename.dataset.rename); }
+      const drop = event.target.closest("[data-drop]");
+      if (drop) {
+        event.stopPropagation();
+        this.historyPicked.clear();
+        this.historyPicked.add(drop.dataset.drop);
+        return this.deletePickedSessions();
+      }
+      const row = event.target.closest("[data-session]");
+      if (row) this.switchSession(row.dataset.session);
+    };
+  },
+
+  historyTime(stamp) {
+    const time = Number(stamp) * 1000;
+    if (!time) return "";
+    const date = new Date(time);
+    const today = new Date();
+    const sameDay = date.toDateString() === today.toDateString();
+    const hhmm = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    return sameDay ? hhmm : `${date.getMonth() + 1}/${date.getDate()} ${hhmm}`;
+  },
+
+  toggleHistoryAll() {
+    const rows = this.sessions || [];
+    if (!rows.length) return;
+    if (this.historyPicked.size === rows.length) this.historyPicked.clear();
+    else rows.forEach((row) => this.historyPicked.add(row.id));
+    this.renderHistory();
+  },
+
+  async switchSession(id, options = {}) {
+    if (!id) return;
+    if (this.busy) return toast("等这一轮结束再切换对话", true);
+    if (id === this.sessionId && this.messages.length) {
+      this.closeHistory();
+      return;
+    }
+    try {
+      const data = await API.activateAgentSession(id, State?.activeId || "");
+      this.sessionId = data.id || id;
+      this.sessionTitle = data.title || "";
+      this.messages = this.cleanMessages(data.messages);
+      this.historyStamp = Number(data.updated_at) || 0;
+      this.body.innerHTML = "";
+      if (this.messages.length) this.renderMessages();
+      else this.renderWelcome();
+      this.closeHistory();
+      if (!options.quiet) toast(`已切到「${data.title || "新对话"}」`);
+    } catch (error) {
+      toast(`切换对话失败：${error.message}`, true);
+    }
+  },
+
+  async renameSession(id) {
+    const row = (this.sessions || []).find((item) => item.id === id);
+    const title = await Dialog.prompt({
+      title: "重命名对话",
+      label: "标题",
+      value: row?.title || "",
+      placeholder: "比如：第 1 集资产",
+      confirmText: "保存",
+    });
+    if (title === null) return;
+    try {
+      await API.renameAgentSession(id, title);
+      await this.refreshSessions();
+      this.renderHistory();
+    } catch (error) {
+      toast(`改名字失败：${error.message}`, true);
+    }
+  },
+
+  async deletePickedSessions() {
+    const ids = [...this.historyPicked];
+    if (!ids.length) return;
+    const ok = await Dialog.confirm({
+      title: "删除对话",
+      message: ids.length === 1
+        ? "删除这条对话？画布节点和已生成的作品不受影响，但对话记录无法恢复。"
+        : `删除选中的 ${ids.length} 条对话？画布节点和已生成的作品不受影响，对话记录无法恢复。`,
+    });
+    if (!ok) return;
+    try {
+      await API.deleteAgentSessions(ids);
+      this.historyPicked.clear();
+      const droppedCurrent = ids.includes(this.sessionId);
+      await this.refreshSessions();
+      if (droppedCurrent) {
+        this.messages = [];
+        this.sessionId = "";
+        this.sessionTitle = "";
+        this.body.innerHTML = "";
+        this.renderWelcome();
+        const next = this.sessions[0]?.id;
+        if (next) await this.switchSession(next, { quiet: true });
+      }
+      this.renderHistory();
+      toast(ids.length === 1 ? "已删除对话" : `已删除 ${ids.length} 条对话`);
+    } catch (error) {
+      toast(`删除失败：${error.message}`, true);
+    }
   },
 
   appendPending() {
@@ -588,9 +1193,10 @@ const Agent = {
     this.body.classList.remove("is-welcome");
     this.body.innerHTML = this.messages.map((msg, index) => {
       const isUser = msg.role === "user";
-      const text = typeof msg.content === "string"
+      const full = typeof msg.content === "string"
         ? msg.content
         : (msg.content.find((part) => part.type === "text")?.text || "");
+      const { body: text, docs } = isUser ? this.splitAttachments(full) : { body: full, docs: [] };
       const images = typeof msg.content === "string"
         ? []
         : msg.content.filter((part) => part.type === "image_url").map((part) => part.image_url.url);
@@ -599,6 +1205,7 @@ const Agent = {
           <div class="avatar">${isUser ? "你" : "薇"}</div>
           <div class="agent-bubble">
             ${isUser ? `<p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>` : this.md(text)}
+            ${docs.map((doc) => `<span class="doc-chip static">${icon("file-plus", "tiny")}<b>${escapeHtml(doc.name)}</b><em>${this.sizeLabel(doc.chars)}字</em></span>`).join("")}
             ${images.map((url) => `<img class="agent-img" src="${url}" alt="">`).join("")}
             ${isUser ? "" : `<button class="agent-copy" data-agent-copy="${index}">${icon("text")}复制</button>`}
           </div>
@@ -718,6 +1325,8 @@ const Agent = {
     const out = $("#agentTemperature")?.closest(".agent-temp-row")?.querySelector("output");
     if (out) out.textContent = Number(cfg.temperature ?? 0.7).toFixed(1);
     $("#agentSystem").value = cfg.system_prompt || "";
+    if ($("#agentProxy")) $("#agentProxy").value = cfg.proxy || "";
+    if ($("#agentMaxRounds")) $("#agentMaxRounds").value = cfg.max_rounds ?? 12;
     const enabled = $("#agentEnabled");
     if (enabled) enabled.value = cfg.enabled === false ? "0" : "1";
     const allowCanvas = $("#agentAllowCanvas");
@@ -770,6 +1379,8 @@ const Agent = {
       model: pick("#agentModelInput", cfg.model) || $("#agentModelSelect")?.value || "",
       temperature: Number($("#agentTemperature")?.value) || cfg.temperature || 0.7,
       system_prompt: $("#agentSystem") ? $("#agentSystem").value.trim() : (cfg.system_prompt || ""),
+      proxy: $("#agentProxy") ? $("#agentProxy").value.trim() : (cfg.proxy || ""),
+      max_rounds: Number($("#agentMaxRounds")?.value) || cfg.max_rounds || 12,
       enabled: $("#agentEnabled")?.value !== "0",
       allow_canvas: $("#agentAllowCanvas")?.value !== "0",
     };
@@ -778,7 +1389,7 @@ const Agent = {
   /* 拉模型 / 测连接用：直接带上当前表单值，不必先保存 */
   override() {
     const form = this.collectForm();
-    return { base_url: form.base_url, api_key: form.api_key, model: form.model };
+    return { base_url: form.base_url, api_key: form.api_key, model: form.model, proxy: form.proxy };
   },
 
   async fetchModels() {

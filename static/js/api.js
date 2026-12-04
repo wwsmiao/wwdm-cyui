@@ -23,6 +23,7 @@ const API = {
     request("/api/prompt-templates", { method: "PUT", body: { templates, bindings } }),
   deepseekModels: (body) => request("/api/deepseek/models", { method: "POST", body }),
   tasks: (projectId) => request(`/api/projects/${projectId}/tasks`),
+  task: (id) => request(`/api/tasks/${encodeURIComponent(id)}`),
   clearTasks: (projectId) => request(`/api/projects/${projectId}/tasks/clear`, { method: "POST" }),
   cancelTask: (id) => request(`/api/tasks/${id}/cancel`, { method: "POST" }),
   reclaimTask: (id) => request(`/api/tasks/${id}/reclaim`, { method: "POST" }),
@@ -33,6 +34,8 @@ const API = {
     request("/api/images/edit", { method: "POST", body: { url, op, options } }),
   // 本地取视频尾帧（ffmpeg）：输出一张新的图片作品。ref 是节点上的素材引用，
   // 用来读取 ComfyUI 素材目录 / 资产库里的视频（项目作品只靠 url 就够）
+  // 多段视频按顺序拼成一条成片（本地 ffmpeg）
+  concatVideo: (payload) => request("/api/video/concat", { method: "POST", body: payload }),
   videoLastFrame: (url, projectId = "", ref = null) =>
     request("/api/video/last-frame", { method: "POST", body: { url, project_id: projectId, ref } }),
 
@@ -72,10 +75,48 @@ const API = {
   agentConfig: () => request("/api/agent/config"),
   saveAgentConfig: (body) => request("/api/agent/config", { method: "POST", body }),
   agentModels: (override) => request("/api/agent/models", { method: "POST", body: override || {} }),
-  agentChat: (messages, tools) => request("/api/agent/chat", { method: "POST", body: { messages, tools } }),
+  agentChat: (messages, tools, options) => request("/api/agent/chat", {
+    method: "POST", body: { messages, tools }, ...(options || {}),
+  }),
+  agentHistory: (projectId) => request(`/api/agent/history?project_id=${encodeURIComponent(projectId || "")}`),
+  saveAgentHistory: (messages, projectId) =>
+    request("/api/agent/history", { method: "POST", body: { messages, project_id: projectId } }),
+  clearAgentHistory: () => request("/api/agent/history", { method: "DELETE" }),
+  // 多会话：每个项目可以有多条对话
+  agentSessions: (projectId) => request(`/api/agent/sessions?project_id=${encodeURIComponent(projectId || "")}`),
+  agentSession: (id, projectId) => request(`/api/agent/sessions/${encodeURIComponent(id)}?project_id=${encodeURIComponent(projectId || "")}`),
+  createAgentSession: (projectId, title) =>
+    request("/api/agent/sessions", { method: "POST", body: { project_id: projectId, title } }),
+  saveAgentSession: (id, projectId, messages) =>
+    request(`/api/agent/sessions/${encodeURIComponent(id)}/messages`, {
+      method: "POST", body: { project_id: projectId, messages },
+    }),
+  activateAgentSession: (id, projectId) =>
+    request(`/api/agent/sessions/${encodeURIComponent(id)}/active`, {
+      method: "POST", body: { project_id: projectId },
+    }),
+  renameAgentSession: (id, title) =>
+    request(`/api/agent/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: { title } }),
+  deleteAgentSessions: (ids) =>
+    request("/api/agent/sessions/delete", { method: "POST", body: { ids } }),
   renameMedia: (taskId, url, name) =>
     request(`/api/tasks/${encodeURIComponent(taskId)}/media-name`, { method: "POST", body: { url, name } }),
   saveWorkflowParams: (workflowId, params) =>
     request(`/api/workflows/${encodeURIComponent(workflowId)}/params`, { method: "POST", body: { params } }),
   agentTest: (override) => request("/api/agent/test", { method: "POST", body: override || {} }),
+  // 上传文档（txt / md / docx / pdf …）→ 后端抽成纯文本，随对话发给模型
+  agentExtract: (file) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return request("/api/agent/extract", { method: "POST", body: form, raw: true });
+  },
+
+  // ---- 技能库（Agent 按需查阅的 SKILL.md）----
+  listSkills: () => request("/api/skills"),
+  skillDetail: (id) => request(`/api/skills/${encodeURIComponent(id)}`),
+  skillFile: (id, path) => request(`/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
+  importSkills: (url) => request("/api/skills/import", { method: "POST", body: { url } }),
+  toggleSkill: (id, enabled) =>
+    request(`/api/skills/${encodeURIComponent(id)}/enable`, { method: "POST", body: { enabled } }),
+  deleteSkill: (id) => request(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

@@ -22,3 +22,7 @@ static/outputs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 临时测试脚本
+_*.py
+outputs/

@@ -10,6 +10,7 @@ from api import services
 from config import DEFAULT_PROMPT_FUNCTION_TEMPLATES, DEFAULT_PROMPT_TEMPLATES
 from core.comfy import ComfyError
 from core.models import field_kind, resolve
+from core.net import open_url
 
 bp = Blueprint("generate_api", __name__, url_prefix="/api")
 
@@ -251,7 +252,8 @@ def deepseek_models():
     try:
         request_obj = urllib.request.Request(
             f"{base}/models", headers={"Authorization": f"Bearer {api_key}"})
-        with urllib.request.urlopen(request_obj, timeout=15) as response:
+        proxy = str((services()["settings_store"].read().get("agent") or {}).get("proxy") or "")
+        with open_url(request_obj, timeout=15, proxy=proxy) as response:
             payload = json.load(response)
         models = [item.get("id") for item in payload.get("data", []) if item.get("id")]
         return jsonify({"models": models})
@@ -279,6 +281,28 @@ def video_last_frame():
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": f"取尾帧失败：{exc}"}), 500
+    return jsonify({"ok": True, "task": task}), 201
+
+
+@bp.post("/video/concat")
+def video_concat():
+    """把多段视频作品按顺序拼成一条成片（本地 ffmpeg）。"""
+    from core.video_concat import VideoConcatError
+
+    data = request.get_json(silent=True) or {}
+    items = data.get("items")
+    if items is None and data.get("task_ids") is not None:
+        items = [{"task_id": str(tid)} for tid in (data.get("task_ids") or [])]
+    if not isinstance(items, list):
+        return jsonify({"error": "items 格式不正确"}), 400
+    try:
+        task = services()["concat"].compose(
+            items, data.get("project_id") or "", data.get("name") or "",
+        )
+    except VideoConcatError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"拼接失败：{exc}"}), 500
     return jsonify({"ok": True, "task": task}), 201
 
 

@@ -173,6 +173,17 @@ const CardMenu = {
     return (State.workflows || []).filter((wf) => wf.category === "inpaint" && wf.available !== false);
   },
 
+  /* 图片编辑类工作流：吃参考图（needs_image）、不是局部重绘、不是放大/拼接这类专用工具 */
+  editWorkflows() {
+    return (State.workflows || []).filter((wf) => {
+      if (wf.available === false) return false;
+      if (wf.kind !== "image" || !wf.needs_image) return false;
+      if (wf.category === "inpaint" || wf.category === "tool") return false;
+      if (wf.scale || wf.grid || wf.engine === "python") return false;
+      return wf.supports_prompt !== false;
+    });
+  },
+
   cell(act, label, iconName, { disabled = false, tag = "", placeholder = false } = {}) {
     const cls = placeholder ? ' class="placeholder"' : "";
     return `<button data-act="${act}"${disabled ? " disabled" : ""}${cls}>
@@ -224,9 +235,9 @@ const CardMenu = {
       ])}
 
       ${this.group("画面修复", [
-        this.cell("edit", "图片编辑", "edit", { tag: "待接入", placeholder: true }),
+        this.cell("edit", "图片编辑", "edit", { disabled: !canEditImage || !this.editWorkflows().length }),
         this.cell("inpaint", "局部重绘", "mask", { disabled: !canEditImage || !this.inpaintWorkflows().length }),
-      ], this.inpaintWorkflows().length ? "" : "需要局部重绘工作流")}
+      ], this.editWorkflows().length || this.inpaintWorkflows().length ? "" : "需要图片编辑工作流")}
 
       ${this.group("更多工具", [
         this.cell("refetch", "拿最新图片", "ref"),
@@ -334,6 +345,10 @@ const CardMenu = {
       link.click();
       return;
     }
+    if (act === "edit") {
+      if (!needImage()) return;
+      return void this.openEditPanel(task, first);
+    }
     if (act === "inpaint") {
       if (!needImage()) return;
       if (!this.inpaintWorkflows().length) {
@@ -364,6 +379,82 @@ const CardMenu = {
       title: `${label}尚未接入`,
       message: "入口已占位，等接入对应的 ComfyUI 编辑工作流（重绘 / 局部遮罩）后就能直接用这张图处理。",
     });
+  },
+
+  /* 图片编辑：选工作流 + 写要求 → 以这张作品为参考图提交（结果作为新作品） */
+  async openEditPanel(task, url) {
+    const list = this.editWorkflows();
+    if (!list.length) {
+      return Dialog.warn({
+        title: "还没有图片编辑工作流",
+        message: "接入一个「吃参考图 + 有提示词」的图片工作流（如 qwen-image-2.1-图片编辑）后，这里就能直接选它改图。",
+      });
+    }
+    // 记住上次用的那个，重复改图不用每次重选
+    const saved = localStorage.getItem("wwdm-wb-edit-workflow") || "";
+    const preferred = list.find((wf) => wf.id === saved) || list.find((wf) => wf.id === "qwen-image-2.1-图片编辑") || list[0];
+    const options = list.map((wf) => `<option value="${escapeHtml(wf.id)}"${wf.id === preferred.id ? " selected" : ""}>${escapeHtml(wf.name || wf.id)}</option>`).join("");
+    const value = await new Promise((resolve) => {
+      const layer = $("#promptLayer");
+      const input = $("#promptField");
+      if (!layer || !input) return resolve(null);
+      $("#promptTitle").textContent = "图片编辑";
+      $("#promptLabel").innerHTML = "改哪里、改成什么（参考图就是这张作品）"
+        + `<select id="wbEditWorkflow" style="margin-top:6px;width:100%">${options}</select>`;
+      $("#promptLabel").hidden = false;
+      $("#promptOk").textContent = "开始编辑";
+      $("#promptCancel").textContent = "取消";
+      input.value = "";
+      input.placeholder = "例如：把天空换成黄昏，人物服装改成深蓝，保持脸不变";
+      layer.hidden = false;
+      input.focus();
+      const finish = (result) => {
+        layer.hidden = true;
+        $("#promptOk").removeEventListener("click", ok);
+        $("#promptCancel").removeEventListener("click", cancel);
+        input.removeEventListener("keydown", onKey);
+        resolve(result);
+      };
+      const ok = () => {
+        const wf = $("#wbEditWorkflow")?.value || preferred.id;
+        if (!input.value.trim()) {
+          toast("写一句要改什么，模型才知道怎么做", true);
+          return;
+        }
+        finish({ workflow: wf, prompt: input.value.trim() });
+      };
+      const cancel = () => finish(null);
+      const onKey = (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") { event.preventDefault(); ok(); }
+        if (event.key === "Escape") { event.preventDefault(); cancel(); }
+      };
+      $("#promptOk").addEventListener("click", ok);
+      $("#promptCancel").addEventListener("click", cancel);
+      input.addEventListener("keydown", onKey);
+    });
+    $("#promptLabel").innerHTML = "";
+    if (!value) return;
+    localStorage.setItem("wwdm-wb-edit-workflow", value.workflow);
+    try {
+      toast("正在提交图片编辑…");
+      const imported = await API.importReferences([{ source: "project", name: url }]);
+      const refName = imported?.items?.[0]?.name;
+      if (!refName) throw new Error("参考图没能送进 ComfyUI");
+      const created = await API.generate({
+        project_id: task.project_id || State.activeId,
+        prompt: value.prompt,
+        workflow: value.workflow,
+        params: { image: refName, batch: 1 },
+      });
+      if (created?.id) {
+        toast("已提交，完成后自动切到新作品");
+        this.adoptTask(created);
+        window.Main?.refreshAll();
+      }
+    } catch (error) {
+      Dialog.warn({ title: "图片编辑失败", message: error.message });
+    }
   },
 
   /* 取视频最后一帧 → 新建一张图片作品，并自动切过去看 */
