@@ -26,3 +26,10 @@ desktop.ini
 # 临时测试脚本
 _*.py
 outputs/
+
+# 本地设置与密钥（含 Agent API Key / ComfyUI 地址）
+data/settings.json
+settings.json
+.env
+.env.*
+**/secrets.json
