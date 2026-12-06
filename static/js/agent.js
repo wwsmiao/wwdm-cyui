@@ -1027,6 +1027,10 @@ const Agent = {
       list_skills: "查看技能库",
       read_skill: "查阅技能说明",
       read_skill_file: "查阅技能细则",
+      install_skill: "安装技能",
+      uninstall_skill: "卸载技能",
+      enable_skill: "启停技能",
+      write_skill: "编写技能",
       ask_user: "等你选一下",
       wait_tasks: "等待出图/出片",
       attach_media: "挂参考素材",
@@ -1093,6 +1097,10 @@ const Agent = {
     if (name === "compose_video") return Array.isArray(a.task_ids) ? `（${a.task_ids.length} 段）` : "";
     if (name === "ask_user") return a.question ? `（${cut(a.question, 18)}）` : "";
     if (name === "attach_media") return a.node_id ? `（${cut(a.node_id, 14)}）` : "";
+    if (name === "install_skill") return a.source ? `（${cut(a.source, 30)}）` : "";
+    if (name === "uninstall_skill") return a.skill_id ? `（${cut(a.skill_id, 24)}）` : "";
+    if (name === "enable_skill") return a.skill_id ? `（${cut(a.skill_id, 24)}·${a.enabled === false ? "停用" : "启用"}）` : "";
+    if (name === "write_skill") return a.skill_id ? `（${cut(a.skill_id, 24)}${a.name ? `「${cut(a.name, 12)}」` : ""}）` : "";
     return "";
   },
 
@@ -1124,6 +1132,17 @@ const Agent = {
     if (name === "connect_nodes") return result.from_name ? `（${result.from_name} → ${result.to_name || ""}）` : "";
     if (name === "compose_video") return result.name ? `（${result.name}）` : "";
     if (name === "ask_user") return "（已展开选项）";
+    if (name === "install_skill") {
+      const rows = Array.isArray(result.installed) ? result.installed : [];
+      return rows.length ? `（${rows.length} 个：${rows.map((row) => row.id).join("、")}）` : "";
+    }
+    if (name === "uninstall_skill") {
+      return result.removed ? `（${result.removed}${result.backup ? "，已备份" : ""}）` : "";
+    }
+    if (name === "enable_skill") return result.enabled ? "（已启用）" : "（已停用）";
+    if (name === "write_skill") {
+      return result.skill_id ? `（${result.skill_id}${result.created ? "·新建" : "·覆盖"}，${result.chars || 0} 字）` : "";
+    }
     return "";
   },
 

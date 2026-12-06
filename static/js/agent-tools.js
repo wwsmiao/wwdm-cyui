@@ -433,6 +433,73 @@ const AgentTools = {
           },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "install_skill",
+          description: "安装技能（从 GitHub 仓库或 zip 直链）。装完可以 read_skill 验一下能不能读。用户说「帮我装个 XX 技能」时用，来源不清楚就先 ask_user 问。",
+          parameters: {
+            type: "object",
+            properties: {
+              source: { type: "string", description: "GitHub 仓库地址（https://github.com/作者/仓库）、owner/repo 简写，或 .zip 直链" },
+              note: { type: "string", description: "为什么装它（一句话，会回给用户）" },
+            },
+            required: ["source"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "uninstall_skill",
+          description: "卸载（删除）一个技能。不可逆，删前必须先 ask_user 跟用户确认；默认会整包备份到 data/skills_backup/。只想让它别自动生效就用 enable_skill(false)，不要删。",
+          parameters: {
+            type: "object",
+            properties: {
+              skill_id: { type: "string", description: "技能 id，先 list_skills 查" },
+              backup: { type: "boolean", description: "是否先备份，默认 true；用户明确说不要备份才传 false" },
+            },
+            required: ["skill_id"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "enable_skill",
+          description: "启用 / 停用技能（不删文件）。Agent 的系统提示里只列启用的技能。",
+          parameters: {
+            type: "object",
+            properties: {
+              skill_id: { type: "string" },
+              enabled: { type: "boolean", description: "true=启用，false=停用" },
+            },
+            required: ["skill_id", "enabled"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "write_skill",
+          description: "按用户需求现写一个技能包（不依赖任何仓库）：给 SKILL.md 正文（markdown），可附带 references/ 细则。技能 id 用英文小写短横线。写完已经能 read_skill。改已有技能也用它（整份覆盖 SKILL.md）。",
+          parameters: {
+            type: "object",
+            properties: {
+              skill_id: { type: "string", description: "英文 id，例如 meeting-notes（字母数字 . _ -，2–48 位）" },
+              name: { type: "string", description: "显示名，例如「会议纪要整理」" },
+              description: { type: "string", description: "一句话说明：什么场景用、做什么（会显示在技能库和系统提示里）" },
+              content: { type: "string", description: "SKILL.md 正文（markdown）。写清：什么时候用、步骤、检查点、输出格式" },
+              files: {
+                type: "object",
+                description: "可选附加文件：{ \"references/xxx.md\": \"内容\" }，只收文本类（.md/.json/.txt/.py/.js…）",
+              },
+              enable: { type: "boolean", description: "写完是否启用，默认 true" },
+            },
+            required: ["skill_id", "content"],
+          },
+        },
+      },
     ];
   },
 
@@ -1924,5 +1991,103 @@ const AgentTools = {
         ? `一次最多读 6 个，后面 ${list.length - capped.length} 个这次没读`
         : "",
     };
+  },
+
+  /* ---------------- 技能安装 / 卸载 / 启停 / 现场编写 ---------------- */
+  async install_skill({ source, note }) {
+    const url = String(source || "").trim();
+    if (!url) return { ok: false, error: "缺少 source（GitHub 仓库地址或 zip 直链）" };
+    try {
+      const result = await API.importSkills(url);
+      this.refreshSkills();
+      const rows = (result.installed || []).map((row) => ({
+        id: row.id, name: row.name, files: row.files, summary: row.summary,
+      }));
+      return {
+        ok: true,
+        source: url,
+        repo: result.repo || url,
+        installed: rows,
+        note: rows.length
+          ? `装好了 ${rows.length} 个技能；建议 read_skill 验一个能不能读`
+          : "服务器说装完了，但没列出技能，用 list_skills 复查",
+        asked: note || "",
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: String(error?.message || error),
+        fix: "确认地址是包含 skills/<技能名>/SKILL.md 的仓库；仓库需要能直连（代理没开时用 zip 直链）",
+      };
+    }
+  },
+
+  async uninstall_skill({ skill_id, backup }) {
+    const id = String(skill_id || "").trim();
+    if (!id) return { ok: false, error: "缺少 skill_id" };
+    try {
+      const result = await API.deleteSkill(id, backup !== false);
+      this.refreshSkills();
+      return {
+        ok: true,
+        removed: result.removed || id,
+        name: result.name || id,
+        files: result.files || 0,
+        backup: result.backup || "",
+        note: result.backup ? "已备份，删错了可以从这个目录拷回来" : "没有备份，已经彻底删除",
+      };
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error), fix: "先 list_skills 确认 id 对不对" };
+    }
+  },
+
+  async enable_skill({ skill_id, enabled = true }) {
+    const id = String(skill_id || "").trim();
+    if (!id) return { ok: false, error: "缺少 skill_id" };
+    try {
+      const result = await API.toggleSkill(id, enabled !== false);
+      this.refreshSkills();
+      return { ok: true, skill_id: id, enabled: !!result.enabled };
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error) };
+    }
+  },
+
+  async write_skill({ skill_id, name, description, content, files, enable }) {
+    const id = String(skill_id || "").trim();
+    if (!id) return { ok: false, error: "缺少 skill_id（英文 id，例如 meeting-notes）" };
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,48}$/.test(id)) {
+      return { ok: false, error: "skill_id 只能用字母数字和 . _ -（2–48 位）", fix: "例如 meeting-notes、xhs-copy" };
+    }
+    if (!String(content || "").trim()) return { ok: false, error: "content 不能为空：写一段 SKILL.md 正文" };
+    try {
+      const result = await API.saveSkill({
+        skill_id: id, name, description, content, files: files || {},
+      });
+      if (enable === false) await API.toggleSkill(id, false);
+      this.refreshSkills();
+      return {
+        ok: true,
+        skill_id: result.id || id,
+        created: !!result.created,
+        name: result.name || name || id,
+        summary: result.summary || "",
+        files: result.files || ["SKILL.md"],
+        chars: result.chars || 0,
+        enabled: enable !== false,
+        note: "已经能用 read_skill 读到了；系统提示里的技能清单会在下一轮刷新",
+      };
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error), fix: "换一个合法的 skill_id，或精简正文再试" };
+    }
+  },
+
+  /* 设置面板开着的话顺手刷一下，别让用户看到旧清单 */
+  refreshSkills() {
+    try {
+      if (typeof Skills === "undefined" || !Skills) return;   // 顶格 const，不在 window 上
+      if (Skills.loaded) Skills.load(true);
+      else Skills.loaded = false;
+    } catch { /* 面板没开就算了 */ }
   },
 };

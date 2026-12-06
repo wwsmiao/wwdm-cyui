@@ -120,12 +120,12 @@ const Skills = {
         const id = btn.dataset.skillDel;
         const ok = await Dialog.confirm({
           title: "删除技能",
-          message: `从 skills/ 目录删掉「${id}」？删了要重新导入才能用。`,
+          message: `从 skills/ 目录删掉「${id}」？删了要重新导入才能用（删前会自动备份到 data/skills_backup/）。`,
         });
         if (!ok) return;
         try {
-          await API.deleteSkill(id);
-          toast("已删除");
+          const result = await API.deleteSkill(id);
+          toast(result.backup ? "已删除（备份在 data/skills_backup）" : "已删除");
           await this.load(true);
         } catch (error) {
           toast(error.message, true);

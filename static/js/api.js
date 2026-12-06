@@ -118,5 +118,7 @@ const API = {
   importSkills: (url) => request("/api/skills/import", { method: "POST", body: { url } }),
   toggleSkill: (id, enabled) =>
     request(`/api/skills/${encodeURIComponent(id)}/enable`, { method: "POST", body: { enabled } }),
-  deleteSkill: (id) => request(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteSkill: (id, backup = true) =>
+    request(`/api/skills/${encodeURIComponent(id)}?backup=${backup ? 1 : 0}`, { method: "DELETE" }),
+  saveSkill: (body) => request("/api/skills/local", { method: "POST", body }),
 };

@@ -48,6 +48,16 @@ def import_skills():
         return jsonify({"error": str(exc)}), 400
 
 
+@bp.post("/skills/local")
+def save_local_skill():
+    """Agent 按用户需求写一个技能包：SKILL.md + references/ 等文本。"""
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(_lib().save_local(data))
+    except SkillError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @bp.post("/skills/<path:skill_id>/enable")
 def toggle_skill(skill_id):
     data = request.get_json(silent=True) or {}
@@ -60,7 +70,10 @@ def toggle_skill(skill_id):
 
 @bp.delete("/skills/<path:skill_id>")
 def delete_skill(skill_id):
+    """删技能。默认先备份（data/skills_backup/），?backup=0 才彻底删。"""
+    raw = request.args.get("backup")
+    backup = True if raw is None else str(raw).lower() not in ("0", "false", "no")
     try:
-        return jsonify(_lib().remove(skill_id))
+        return jsonify(_lib().remove(skill_id, backup=backup))
     except SkillError as exc:
         return jsonify({"error": str(exc)}), 404

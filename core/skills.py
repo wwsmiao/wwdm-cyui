@@ -13,11 +13,13 @@ import io
 import json
 import os
 import re
+import shutil
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
 
-from config import SKILLS_DIR
+from config import DATA_DIR, SKILLS_DIR
 
 # 允许落盘的文本类型：技能包里的图片 / 视频只用于展示，装进来没意义
 TEXT_EXT = {".md", ".markdown", ".json", ".txt", ".mjs", ".js", ".py", ".sh",
@@ -229,15 +231,84 @@ class SkillLibrary:
         self._edit_settings({"disabled": sorted(disabled)})
         return {"ok": True, "id": skill_id, "enabled": bool(enabled)}
 
-    def remove(self, skill_id: str) -> dict:
+    def remove(self, skill_id: str, backup: bool = True) -> dict:
+        """删技能。默认先整包备份到 data/skills_backup/，删错了还能捞回来。"""
         folder = self._dir_of(skill_id)
-        import shutil
+        meta = self._meta(folder) or {}
+        backup_dir = ""
+        if backup:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            dest = Path(DATA_DIR) / "skills_backup" / f"{skill_id}-{stamp}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(folder, dest)
+            backup_dir = str(dest)
         shutil.rmtree(folder)
         disabled = self._disabled()
         if skill_id in disabled:
             disabled.discard(skill_id)
             self._edit_settings({"disabled": sorted(disabled)})
-        return {"ok": True, "removed": skill_id}
+        return {
+            "ok": True, "removed": skill_id, "name": meta.get("name") or skill_id,
+            "files": len(meta.get("files") or []),
+            "backup": backup_dir,
+        }
+
+    # ---------- 现场造一个技能（按用户需求，不依赖仓库） ----------
+    _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,48}$")
+
+    def save_local(self, data: dict) -> dict:
+        """把一段 SKILL.md（+ references/ 等文本）写进 skills/<id>/。
+
+        Agent 用它按用户需求现做一个技能；已有同名技能则整份覆盖 SKILL.md、追加/覆盖给定文件。
+        """
+        raw_id = str(data.get("skill_id") or data.get("id") or "").strip()
+        if not self._SLUG.match(raw_id) or raw_id.startswith("."):
+            raise SkillError("技能 id 只能用字母数字和 . _ -（2–48 位），例如 meeting-notes")
+        skill_id = raw_id
+        name = str(data.get("name") or skill_id).strip()[:80] or skill_id
+        description = str(data.get("description") or "").strip()[:600]
+        content = str(data.get("content") or "").strip()
+        if not content:
+            raise SkillError("content 不能为空：至少给一段 SKILL.md 正文")
+        files = data.get("files") if isinstance(data.get("files"), dict) else {}
+
+        folder = self.root / skill_id
+        created = not folder.exists()
+        folder.mkdir(parents=True, exist_ok=True)
+
+        if not content.startswith("---"):
+            if not description:
+                description = _one_line(content, 120)
+            desc_block = "\n".join("  " + line for line in description.splitlines()) or "  " + skill_id
+            content = (f"---\nname: {name}\ndescription: |\n{desc_block}\n"
+                       f"metadata:\n  version: 1.0.0\n---\n\n{content}")
+        (folder / "SKILL.md").write_text(content, encoding="utf-8")
+        written = ["SKILL.md"]
+
+        for rel, text in files.items():
+            rel_path = str(rel or "").strip().replace("\\", "/").lstrip("/")
+            if not rel_path or rel_path.startswith("..") or "/../" in rel_path:
+                continue
+            if os.path.splitext(rel_path)[1].lower() not in TEXT_EXT:
+                continue
+            target = (folder / rel_path).resolve()
+            if folder.resolve() not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(text), encoding="utf-8")
+            written.append(rel_path)
+
+        meta = self._meta(folder) or {}
+        if skill_id in self._disabled():
+            self.set_enabled(skill_id, True)
+        return {
+            "ok": True, "id": skill_id, "created": created,
+            "name": meta.get("name") or name,
+            "summary": _one_line(meta.get("description") or description),
+            "files": written,
+            "chars": int(meta.get("content_chars") or 0),
+            "path": str(folder),
+        }
 
     # ---------- 安装 ----------
     @staticmethod
@@ -289,6 +360,8 @@ class SkillLibrary:
         if blob is None:
             raise SkillError(str(last_error or "下载失败"))
         installed = {}
+        backed_up = set()
+        overwritten = []
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             tops = {name.split("/")[0] for name in archive.namelist() if name}
             prefix = f"{next(iter(tops))}/" if len(tops) == 1 else ""
@@ -300,11 +373,25 @@ class SkillLibrary:
                 if not name.startswith(skills_prefix):
                     continue
                 parts = name[len(skills_prefix):].split("/")
-                if len(parts) < 2 or any(p in SKIP_DIRS for p in parts):
+                if len(parts) < 2 or any(p in SKIP_DIRS or p in ("", "..") for p in parts):
+                    continue
+                if not self._SLUG.match(parts[0]):
                     continue
                 if os.path.splitext(parts[-1])[1].lower() not in TEXT_EXT:
                     continue
-                target = self._dir_of(parts[0]).joinpath(*parts[1:])
+                skill_folder = self.root / parts[0]
+                # 覆盖已有技能前先备份：装错仓库不至于把本地改过的技能冲掉
+                if skill_folder.is_dir() and parts[0] not in backed_up:
+                    backed_up.add(parts[0])
+                    stamp = time.strftime("%Y%m%d-%H%M%S")
+                    dest = Path(DATA_DIR) / "skills_backup" / f"{parts[0]}-{stamp}"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(skill_folder, dest)
+                    overwritten.append({"id": parts[0], "backup": str(dest)})
+                skill_folder.mkdir(parents=True, exist_ok=True)
+                target = skill_folder.joinpath(*parts[1:]).resolve()
+                if skill_folder.resolve() not in target.parents:
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(info))
                 installed[parts[0]] = installed.get(parts[0], 0) + 1
@@ -315,6 +402,7 @@ class SkillLibrary:
         return {
             "ok": True,
             "repo": label,
+            "overwritten": overwritten,
             "installed": [
                 {"id": sid, "files": count,
                  "name": (rows.get(sid) or {}).get("name", sid),
