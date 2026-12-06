@@ -432,3 +432,41 @@
 }
 .agent-history-row .act button:hover { background: rgba(255,255,255,.08); color: var(--text); }
 .agent-history-row .act svg { width: 12px; height: 12px; }
+
+/* ---------- ask_user 选项卡片 ---------- */
+.agent-ask-q { margin: 0 0 8px; font-size: 12.5px; color: var(--text); line-height: 1.5; }
+.agent-ask-opts { display: flex; flex-direction: column; gap: 6px; }
+.agent-ask-opt {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,.09);
+  background: rgba(255,255,255,.035); color: var(--text); transition: .15s; cursor: pointer;
+}
+.agent-ask-opt b { font-size: 12px; font-weight: 600; }
+.agent-ask-opt span { font-size: 10.5px; color: var(--muted-2); line-height: 1.4; }
+.agent-ask-opt:hover { border-color: rgba(214,245,58,.45); background: rgba(214,245,58,.08); }
+.agent-ask-opt.on { border-color: var(--accent); background: rgba(214,245,58,.14); }
+.agent-ask-opt.other b { color: var(--muted); }
+.agent-ask-opt:disabled { opacity: .5; cursor: default; }
+.agent-ask-other { display: flex; gap: 6px; margin-top: 7px; }
+.agent-ask-other[hidden] { display: none; }
+.agent-ask-other input {
+  flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 9px; border-radius: 8px;
+  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1);
+  color: var(--text); font-size: 12px;
+}
+.agent-ask-other input:focus { outline: none; border-color: rgba(214,245,58,.5); }
+.agent-ask-ok { margin-top: 8px; width: 100%; height: 30px; font-size: 12px; }
+.agent-ask-picked {
+  display: inline-block; margin-left: 6px; font-size: 11px; color: var(--accent);
+  background: rgba(214,245,58,.12); border-radius: 6px; padding: 2px 7px;
+  white-space: nowrap;
+}
+.agent-msg.answered .agent-ask-opts { opacity: .55; pointer-events: none; }
+
+/* 选项卡片要占满气泡宽度（默认气泡是 fit-content，会被挤成窄条） */
+.agent-msg .agent-bubble:has(.agent-ask-opts) {
+  width: 100%; max-width: 100%;
+  display: flex; flex-direction: column; align-items: stretch;
+}
+.agent-ask-opt { width: 100%; }
+

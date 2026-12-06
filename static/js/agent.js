@@ -603,6 +603,12 @@ const Agent = {
   /* ---------------- 对话 ---------------- */
   async send() {
     const text = this.input.value.trim();
+    // 正在等用户点选：这句话就是答案，不另起一轮
+    if (text && AgentTools?.answerPending?.(text)) {
+      this.input.value = "";
+      this.autosize();
+      return;
+    }
     if (this.busy) return;
     if (!text && !this.pendingImages.length && !this.pendingDocs.length) return;
     if (!this.configured()) {
@@ -793,6 +799,7 @@ const Agent = {
       list_skills: "查看技能库",
       read_skill: "查阅技能说明",
       read_skill_file: "查阅技能细则",
+      ask_user: "等你选一下",
     }[name] || `执行 ${name}`;
   },
 
@@ -1457,3 +1464,5 @@ const Agent = {
     }
   },
 };
+
+window.Agent = Agent;

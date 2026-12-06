@@ -268,6 +268,34 @@ const AgentTools = {
       {
         type: "function",
         function: {
+          name: "ask_user",
+          description: "向用户提问并让用户点选（推荐：开工前确认风格/画幅/时长这类选择题）。会在对话里渲染成可点的选项卡片，用户点完你才拿到答案。最后一个选项自动带「其他（自己说）」，用户要自由输入时选它。一次最多 6 个选项，问一个问题就行，别把多个问题塞进一个调用。",
+          parameters: {
+            type: "object",
+            properties: {
+              question: { type: "string", description: "一句问题，例如「这部短剧想要什么风格？」" },
+              options: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string", description: "选项名，短（6–14 字）" },
+                    hint: { type: "string", description: "可选的补充说明，一句话" },
+                    value: { type: "string", description: "选中后回传的值，不给就用 label" },
+                  },
+                  required: ["label"],
+                },
+                description: "3–6 个贴合当前情境的选项，按推荐程度排，第一个是最好的默认",
+              },
+              multi: { type: "boolean", description: "是否允许多选（默认单选）" },
+            },
+            required: ["question", "options"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "list_skills",
           description: "列出已装好的技能。技能是别人写好的流程手册（拆角色、改编大纲、写剧本、出分镜、场景道具设定等），遇到这类活儿先看有没有对应技能。",
           parameters: { type: "object", properties: {}, required: [] },
@@ -323,8 +351,126 @@ const AgentTools = {
   },
 
   /* 用户点停止：等待任务这类长循环要立刻退出，不然还会白等几分钟 */
-  abort() { this.stopped = true; },
+  abort() {
+    this.stopped = true;
+    this._pendingAsk?.cancel?.();
+  },
   resume() { this.stopped = false; },
+
+  /* ---------------- 交互：让用户点选 ---------------- */
+  /* 在对话里渲染选项卡片，等用户点完再返回；点「其他」可以自己写。
+     拿不准的偏好（风格/画幅/张数）不该让模型瞎猜，也不该让用户手打长句。 */
+  ask_user({ question, options, multi }) {
+    const list = (Array.isArray(options) ? options : []).slice(0, 6)
+      .map((item) => (typeof item === "string" ? { label: item } : (item || {})))
+      .filter((item) => String(item.label || "").trim());
+    if (!list.length) return { ok: false, error: "options 至少要有一个选项" };
+    const body = window.Agent?.body;
+    if (!body) return { ok: false, error: "对话面板没打开" };
+
+    const wrap = document.createElement("div");
+    wrap.className = "agent-msg assistant";
+    wrap.innerHTML = `<div class="avatar">薇</div><div class="agent-bubble">
+      <p class="agent-ask-q">${escapeHtml(String(question || "选一个"))}</p>
+      <div class="agent-ask-opts"></div>
+      <div class="agent-ask-other" hidden>
+        <input type="text" placeholder="说说你的想法…" maxlength="200">
+        <button class="soft-btn" data-send>确定</button>
+      </div>
+      ${multi ? '<button class="primary-btn agent-ask-ok" data-ok disabled>确定（可多选）</button>' : ""}
+    </div>`;
+    const opts = wrap.querySelector(".agent-ask-opts");
+    const picked = new Set();
+    const done = (answer) => {
+      if (settled) return;
+      settled = true;
+      wrap.querySelectorAll("button").forEach((el) => { el.disabled = true; });
+      wrap.classList.add("answered");
+      // 已选结果写进问题行本身，不再插新块（避免和选项列抢宽度）
+      const q = wrap.querySelector(".agent-ask-q");
+      if (q) q.innerHTML = `${escapeHtml(String(question || "选一个"))} <span class="agent-ask-picked">已选：${escapeHtml(answer)}</span>`;
+      resolve({ ok: true, question, answer });
+    };
+    let settled = false;
+    list.forEach((item, index) => {
+      const btn = document.createElement("button");
+      btn.className = "agent-ask-opt";
+      btn.innerHTML = `<b>${String.fromCharCode(65 + index)}. ${escapeHtml(String(item.label))}</b>`
+        + (item.hint ? `<span>${escapeHtml(String(item.hint))}</span>` : "");
+      btn.onclick = () => {
+        if (settled) return;
+        if (multi) {
+          btn.classList.toggle("on");
+          if (picked.has(index)) picked.delete(index); else picked.add(index);
+          wrap.querySelector("[data-ok]").disabled = picked.size === 0;
+          return;
+        }
+        done(String(item.value || item.label));
+      };
+      opts.appendChild(btn);
+    });
+    const otherBtn = document.createElement("button");
+    otherBtn.className = "agent-ask-opt other";
+    otherBtn.innerHTML = "<b>其他（自己说）</b>";
+    otherBtn.onclick = () => {
+      const box = wrap.querySelector(".agent-ask-other");
+      box.hidden = false;
+      box.querySelector("input").focus();
+    };
+    opts.appendChild(otherBtn);
+    const submitOther = () => {
+      const value = wrap.querySelector(".agent-ask-other input").value.trim();
+      if (!value) return;
+      done(value);
+    };
+    wrap.querySelector("[data-send]").onclick = submitOther;
+    wrap.querySelector(".agent-ask-other input").addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") { event.preventDefault(); submitOther(); }
+    });
+    if (multi) {
+      wrap.querySelector("[data-ok]").onclick = () => {
+        const answer = [...picked].sort((a, b) => a - b)
+          .map((i) => String(list[i].value || list[i].label)).join("、");
+        if (answer) done(answer);
+      };
+    }
+    let resolve;
+    const promise = new Promise((res) => { resolve = res; });
+    // 点别处不会取消（选择题必须回答）；只有「停止」才放弃
+    body.appendChild(wrap);
+    body.scrollTop = body.scrollHeight;
+    if (window.Agent?.input) {
+      this._askPlaceholder = window.Agent.input.placeholder;
+      window.Agent.input.placeholder = "也可以直接在这里打字回答…";
+    }
+    this._pendingAsk = {
+      wrap,
+      resolveWith: (text) => done(text),
+      cancel: () => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, cancelled: true, error: "用户取消了提问" });
+        wrap.remove();
+      },
+    };
+    return promise.finally(() => {
+      this._pendingAsk = null;
+      if (window.Agent?.input && this._askPlaceholder != null) {
+        window.Agent.input.placeholder = this._askPlaceholder;
+        this._askPlaceholder = null;
+      }
+    });
+  },
+
+  /* 用户不清选项、直接在输入框打字：把这句话当答案交回去 */
+  answerPending(text) {
+    const pending = this._pendingAsk;
+    const value = String(text || "").trim();
+    if (!pending?.resolveWith || !value) return false;
+    pending.resolveWith(value);
+    return true;
+  },
 
   /* ---------------- 具体工具 ---------------- */
   /* 画布布局按项目分桶、提交按 State.activeId 记账，两者不一致时节点会建到另一个项目里，

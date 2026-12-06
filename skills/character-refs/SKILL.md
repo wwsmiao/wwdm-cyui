@@ -73,7 +73,17 @@ metadata:
 node {baseDir}/scripts/character-refs.mjs config --show
 ```
 
-输出末尾写「还缺：……」就要问用户这三件事，**一次问完**：
+输出末尾写「还缺：……」就要问用户这三件事，**一次问完**。
+
+> 在画布 Agent 里跑这套流程时，别用纯文字问句——用 `ask_user` 把每个选择做成可点选项
+> （最后一个会自动带「其他（自己说）」），例如：
+> `ask_user({ question: "主图（锚点）用哪个模型？", options: [
+>   { label: "Qwen 2.1（本机 ComfyUI）", hint: "25–45 秒一张，不吃订阅额度", value: "qwen" },
+>   { label: "Codex 内置 GPT", hint: "吃 ChatGPT 额度，80–160 秒一张", value: "codex" },
+>   { label: "OpenAI Images API", hint: "按量计费，需要 OPENAI_API_KEY", value: "openai" },
+> ]})`
+> 出完锚点要不要人工确认，同样用 ask_user 问「确认锚点 / 直接全自动」两三个选项。
+
 
 1. **主图（锚点）使用哪个模型**：
    - `qwen` —— Qwen Image 2.1，走自己的 ComfyUI 服务器。快（每张 25–45 秒）、尺寸精确、不吃订阅额度。
