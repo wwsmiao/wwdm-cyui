@@ -110,6 +110,46 @@ attach_media({ node_id, urls: [...], replace: true })               // 覆盖
 - 挂完看返回的 `media_count`；`submit_generation` 会回 `media_used`，为 0 就是没挂上。
   提交报错里出现「input 目录里找不到 / invalid image」= 图没真正传进 ComfyUI，重新挂一次再提交。
 
+## 四点五、读画布 / 改画布（增删改连线）
+
+**先看清现场，再动手；改完复查。**
+
+```
+get_workspace()                          // 全部节点：名字 / 类型 / 工作流 / 状态 / 上下游 / 素材
+get_workspace({ keyword: "镜03" })        // 节点多时按名字或提示词收窄
+get_workspace({ node_ids: ["gen:xx"] })   // 只看这几个（不带工作流清单，省 token）
+get_node({ node_id })                    // 单个节点全明细：完整提示词、参数、素材、结果、task_ids
+```
+
+每个节点返回的关键字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `alias` | 画布上显示的名字（Agent 起的 / 用户改的） |
+| `inputs` / `outputs` | 上游 / 下游节点，**带名字**，例如 `定妆 沈砚 → 镜03 首帧` |
+| `has_result` / `result` | 有没有出图；`result` 就是能直接当参考图的地址 |
+| `media`（`get_node`） | 真正会传给 ComfyUI 的参考素材；为空时 `media_note` 会说缺什么 |
+| `lonely_gens` | 一个线都没连的创作节点（多半漏了接素材） |
+
+改画布：
+
+| 要做的事 | 工具 |
+|---|---|
+| 建创作节点 | `create_gen_node` / `create_prompt_node` |
+| 摆素材节点（作品 / ComfyUI 素材） | `create_asset_node({ url, name, connect_to })` —— 同一张图已存在就复用 |
+| 连线 | `connect_nodes({ from_node_id, to_node_id })`（拒绝自连、拒绝成环；重复连线不叠加） |
+| 断线 | `disconnect_nodes({ from_node_id, to_node_id })`，只给 `node_id` 就断它全部连线 |
+| 删节点 | `delete_nodes({ node_ids })` —— 连带连线一起删，**不删作品文件** |
+| 改提示词 / 工作流 / 名字 / 位置 | `update_node` |
+| 改尺寸 / 张数 / 时长 | `set_node_params` |
+| 排版 | `arrange_canvas` |
+
+规矩：
+
+- 删、断线不可逆（撤销栈只救最近一步）：先 `get_workspace` 拿准 id，一次只删该删的，删完报清楚删了哪些。
+- 「这个节点挂了图吗」不要靠猜：`get_node` 看 `media`；为空但 `inputs` 有上游 → 说明上游还没出图。
+- 提交失败说「没挂图」时，先看错误里的名字：`上游 XX 还没出图` 就去先把上游跑了，不要重复挂图。
+
 ## 五、参数怎么调
 
 - 尺寸：`{"ratio":"1:1","resolution":"1.5k"}`；要精确像素用 `{"custom":true,"custom_width":1200,"custom_height":1200}`（8 的倍数）

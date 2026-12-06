@@ -69,6 +69,7 @@ def get_layout(project_id):
 
 
 @bp.put("/<project_id>/layout")
+@bp.post("/<project_id>/layout")
 def save_layout(project_id):
     data = request.get_json(silent=True) or {}
     layout = data.get("layout")

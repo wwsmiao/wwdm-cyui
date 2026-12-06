@@ -12,8 +12,16 @@ const AgentTools = {
         type: "function",
         function: {
           name: "get_workspace",
-          description: "查看现场：当前项目、视图模式、画布上的节点与连线、可用工作流清单。动手前先调它。",
-          parameters: { type: "object", properties: {}, required: [] },
+          description: "查看现场：当前项目、视画布上每个节点的名字/类型/工作流/状态/上下游连线/参考素材，以及可用工作流清单。动手前先调它；改完画布再调一次核对。节点多时用 keyword 或 node_ids 收窄。",
+          parameters: {
+            type: "object",
+            properties: {
+              keyword: { type: "string", description: "按节点名 / 提示词 / 工作流模糊搜，例如「镜03」「沈砚」「定妆」" },
+              node_ids: { type: "array", items: { type: "string" }, description: "只看这几个节点的完整明细（含完整提示词、素材、上下游）" },
+              limit: { type: "integer", description: "最多返回多少个节点，默认 60，上限 200" },
+            },
+            required: [],
+          },
         },
       },
       {
@@ -117,14 +125,78 @@ const AgentTools = {
         type: "function",
         function: {
           name: "connect_nodes",
-          description: "把 from 节点连到 to 节点（to 必须是创作节点）。上游的文本/素材会传给下游。",
+          description: "把 from 节点连到 to 节点（to 必须是创作节点；素材节点 / 已出图节点 / 提示词节点都能连过去）。"
+            + "会拒绝自连和成环，重复连线不会重复加。批量连线就多次调用。",
           parameters: {
             type: "object",
             properties: {
-              from_node_id: { type: "string" },
-              to_node_id: { type: "string" },
+              from_node_id: { type: "string", description: "上游节点 id" },
+              to_node_id: { type: "string", description: "下游创作节点 id" },
             },
             required: ["from_node_id", "to_node_id"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "delete_nodes",
+          description: "从画布删掉节点（图片/视频/提示词/素材都行），连带它们的连线一起删。只删画布节点，不会删作品文件。",
+          parameters: {
+            type: "object",
+            properties: {
+              node_ids: { type: "array", items: { type: "string" }, description: "要删的节点 id 列表" },
+            },
+            required: ["node_ids"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "disconnect_nodes",
+          description: "断开连线：给 from+to 只断这一条；只给 node_id 就把它所有连线都断开。",
+          parameters: {
+            type: "object",
+            properties: {
+              from_node_id: { type: "string", description: "上游节点 id（可选）" },
+              to_node_id: { type: "string", description: "下游节点 id（可选）" },
+              node_id: { type: "string", description: "只给这个 = 断开它全部连线" },
+            },
+            required: [],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "create_asset_node",
+          description: "在画布放一个「素材节点」并可选地连到某个创作节点。url 传作品地址（/api/output/...）会自动认出名字与类型；"
+            + "也可以直接给 ComfyUI 素材文件名（source=input/output）。同一张图已有素材节点会复用，不会重复建。",
+          parameters: {
+            type: "object",
+            properties: {
+              url: { type: "string", description: "作品地址 /api/output/...，或 ComfyUI 素材文件名" },
+              source: { type: "string", enum: ["project", "input", "output"], description: "素材来源，默认 project（作品）" },
+              name: { type: "string", description: "素材显示名（给了就用它，否则自动从文件名推）" },
+              kind: { type: "string", enum: ["image", "video", "audio"], description: "默认按扩展名判断" },
+              x: { type: "number" },
+              y: { type: "number" },
+              connect_to: { type: "string", description: "可选：建完直接连到这个创作节点" },
+            },
+            required: ["url"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "get_node",
+          description: "查单个节点的完整明细：完整提示词、参数、上游素材（名字+来源）、下游节点、结果地址、任务 id。改某个节点前先看它。",
+          parameters: {
+            type: "object",
+            properties: { node_id: { type: "string" } },
+            required: ["node_id"],
           },
         },
       },
@@ -521,6 +593,24 @@ const AgentTools = {
     } catch { /* 拉不到就沿用当前状态 */ }
   },
 
+  /* 只读画布数据：不把用户拽到画布视图，但保证布局是真的（必要时先 hydrate 一次） */
+  async ensureLayout() {
+    await this.alignProject();
+    const canvas = window.Canvas;
+    if (!canvas?.layout) return null;
+    const pid = State.activeId || "";
+    canvas.layout();                     // 没有桶就先建
+    canvas._agentHydrated ||= new Set();
+    if (!canvas._agentHydrated.has(pid)) {
+      await canvas.hydrate?.(pid);
+      await this.waitHydrated();
+      canvas._agentHydrated.add(pid);
+    } else {
+      await this.waitHydrated();
+    }
+    return canvas;
+  },
+
   async ensureCanvas() {
     await this.alignProject();
     await this.waitHydrated();
@@ -543,7 +633,9 @@ const AgentTools = {
       });
       await this.waitHydrated();
     }
-    return window.Canvas;
+    const ready = window.Canvas;
+    ready?._agentHydrated?.add(State.activeId || "");
+    return ready;
   },
 
   /* 画布上找不到节点时，去所有项目的布局里搜一遍（长会话里调用方常拿着上一轮的 id） */
@@ -572,38 +664,92 @@ const AgentTools = {
     return "";
   },
 
+  /* 节点名（画布上真正显示的那个）：创作节点走 nodeLabel，素材/文本各有自己的名字 */
+  nodeName(layout, id) {
+    if (layout.gens?.[id]) return this.nodeLabel(layout.gens[id]) || "未命名节点";
+    const asset = layout.assets?.[id];
+    if (asset) return asset.alias || asset.name || asset.origin || "素材";
+    const text = layout.texts?.[id];
+    if (text) return text.title || "文本节点";
+    return id;
+  },
+
+  /* 单个节点的一行概要：名字、类型、工作流、状态、上下游名字、结果。
+     模型靠它判断「这个素材连到哪、还缺什么」，不要只给 id 计数。 */
   briefOf(layout, id, pos) {
     const at = { x: Math.round(pos?.x || 0), y: Math.round(pos?.y || 0) };
+    const edges = layout.edges || [];
+    const inputs = edges.filter((edge) => edge.to === id)
+      .map((edge) => ({ id: edge.from, name: this.nodeName(layout, edge.from), type: this.nodeType(layout, edge.from) }));
+    const outputs = edges.filter((edge) => edge.from === id)
+      .map((edge) => ({ id: edge.to, name: this.nodeName(layout, edge.to), type: this.nodeType(layout, edge.to) }));
     if (layout.gens?.[id]) {
       const gen = layout.gens[id];
-      // label 让模型能认出「这张节点是哪张图」：有改过名的用名字，否则用提示词开头
-      const label = this.nodeLabel(gen);
+      const results = [gen.result, ...(gen.results || [])].filter(Boolean);
       return {
-        id, type: "gen", kind: gen.kind, workflow: gen.workflow,
-        label, prompt: (gen.prompt || "").slice(0, 80), status: gen.status,
-        has_result: !!(gen.result || (gen.results || []).length),
-        refs: (gen.refs || []).length,
-        // 有几个上游节点连进来（素材节点 / 已出图的节点都算）
-        inputs: (layout.edges || []).filter((edge) => edge.to === id).length,
-        params: { ratio: gen.params?.ratio, resolution: gen.params?.resolution, batch: gen.params?.batch },
-        tasks: (gen.taskIds || []).length, ...at,
+        id, type: "gen", kind: gen.kind,
+        name: this.nodeLabel(gen) || "(未命名)",
+        alias: String(gen.alias || ""),
+        workflow: gen.workflow,
+        status: gen.status || "idle",
+        prompt: String(gen.prompt || "").replace(/\s+/g, " ").slice(0, 100),
+        // 上下游都带名字：模型看到「定妆 沈砚 → 镜03 首帧」就知道关系对不对
+        inputs, outputs,
+        needs_image: !!((State.workflows || []).find((wf) => wf.id === gen.workflow) || {}).needs_image,
+        has_result: results.length > 0,
+        result: results[0] || "",
+        results_count: results.length,
+        params: this.visibleParams(gen.params),
+        tasks: (gen.taskIds || []).length,
+        error: (gen.error || "").slice(0, 120),
+        ...at,
       };
     }
-    if (layout.texts?.[id]) {
-      return { id, type: "text", prompt: (layout.texts[id].text || "").slice(0, 80), ...at };
+    const asset = layout.assets?.[id];
+    if (asset) {
+      return {
+        id, type: "asset", kind: asset.kind || "image",
+        name: asset.alias || asset.name || asset.origin || "素材",
+        source: asset.ref?.source || "input",
+        ref_name: String(asset.ref?.name || ""),
+        url: asset.url || "",
+        task_id: asset.taskId || "",
+        outputs, ...at,
+      };
     }
-    if (layout.assets?.[id]) {
-      const asset = layout.assets[id];
-      return { id, type: "asset", kind: asset.kind, name: asset.origin || asset.name, ...at };
+    const text = layout.texts?.[id];
+    if (text) {
+      return {
+        id, type: "text", name: text.title || "文本节点",
+        prompt: String(text.text || "").replace(/\s+/g, " ").slice(0, 100),
+        inputs: [], outputs, ...at,
+      };
     }
-    return { id, type: "unknown", ...at };
+    return { id, type: "unknown", inputs, outputs, ...at };
+  },
+
+  nodeType(layout, id) {
+    if (layout.gens?.[id]) return "gen";
+    if (layout.assets?.[id]) return "asset";
+    if (layout.texts?.[id]) return "text";
+    return "unknown";
+  },
+
+  /* 只带对生成有意义的参数，别把整个 params 原样吐出来 */
+  visibleParams(params) {
+    const src = params || {};
+    const keys = ["ratio", "resolution", "batch", "video_ratio", "duration", "quality", "scale", "images_per_task"];
+    const out = {};
+    keys.forEach((key) => { if (src[key] != null && src[key] !== "") out[key] = src[key]; });
+    return out;
   },
 
   /* 节点的可读名字：优先用户改过的名字，其次结果里带的文件名，最后是提示词开头。
      模型靠它分清「这张是林凡三视图、那张是路口场景」，不用去猜 url。 */
   nodeLabel(gen) {
     if (!gen) return "";
-    const direct = String(gen.name || "").trim();
+    // alias 才是画布上显示的名字（用户双击改名 / Agent 起名都写这里），要排在 result 文件名前面
+    const direct = String(gen.alias || gen.name || "").trim();
     if (direct) return direct;
     const url = String(gen.result || (gen.results || [])[0] || "");
     if (url) {
@@ -614,25 +760,22 @@ const AgentTools = {
   },
 
   nodeBrief(node) {
-    if (node.type === "gen") {
-      const gen = node.gen || {};
-      return {
-        id: node.id, type: "gen", kind: gen.kind, workflow: gen.workflow,
-        prompt: (gen.prompt || "").slice(0, 80), status: gen.status,
-        tasks: (gen.taskIds || []).length, x: Math.round(node.x), y: Math.round(node.y),
-      };
-    }
-    if (node.type === "text") {
-      return { id: node.id, type: "text", prompt: (node.text || "").slice(0, 80), x: Math.round(node.x), y: Math.round(node.y) };
-    }
-    if (node.type === "asset") {
-      return { id: node.id, type: "asset", kind: node.asset?.kind, name: node.asset?.origin || node.asset?.name, x: Math.round(node.x), y: Math.round(node.y) };
-    }
-    return { id: node.id, type: node.type, x: Math.round(node.x), y: Math.round(node.y) };
+    if (!node) return {};
+    const canvas = window.Canvas;
+    // 统一走 briefOf：带名字、上下游、结果，跟 get_workspace 看到的完全一致
+    return canvas?.layout ? this.briefOf(canvas.layout(), node.id, { x: node.x, y: node.y }) : { id: node.id };
   },
 
   PARAM_KEYS: ["ratio", "resolution", "batch", "custom", "custom_width", "custom_height",
     "video_ratio", "quality", "duration", "scale"],
+
+  /* 改完画布的统一收尾：存本地 + 立刻推服务端（不等 500ms 防抖）。
+     Agent 改完就刷新 / 关页面时，服务端副本不会落后一步。 */
+  persist(canvas) {
+    if (!canvas?.save) return Promise.resolve();
+    canvas.save();
+    return canvas.flushSave ? canvas.flushSave() : Promise.resolve();
+  },
 
   /* 文件名里带中文/%、空格时 decodeURIComponent 会抛 URI malformed：解不出来就原样用 */
   safeDecode(text) {
@@ -687,31 +830,56 @@ const AgentTools = {
     return out;
   },
 
-  async get_workspace() {
-    const canvas = window.Canvas;
-    const layout = canvas?.layout() || { nodes: {}, gens: {}, texts: {}, assets: {}, edges: [] };
-    const nodes = Object.entries(layout.nodes || {}).slice(0, 40).map(([id, pos]) =>
-      this.briefOf(layout, id, pos));
-    const edges = (layout.edges || []).slice(0, 60);
-    const workflows = (State.workflows || []).map((wf) => ({
-      id: wf.id, name: wf.name, kind: wf.kind,
-      // 当前 ComfyUI 实例跑不起来的（缺节点 / 缺模型）不要选
-      available: wf.available !== false,
-      needs_image: !!wf.needs_image,
-      // 图可选（文生/图生两用）、要几张、上限多少：决定能不能直接给图
-      image_optional: !!wf.image_optional,
-      images: wf.limits?.images ?? null,
-      per_task: wf.images_per_task || 1,
-      scale: wf.scale ? { min: wf.scale.min, max: wf.scale.max } : null,
-      why_disabled: wf.available === false ? (wf.unavailable_reason || "缺少节点或模型") : "",
-      // inpaint = 只在作品卡片的局部重绘弹窗里用，画布节点别选它
-      ...(wf.category ? { category: wf.category } : {}),
-    }));
+  async get_workspace({ keyword, node_ids, limit } = {}) {
+    // 必须先确保画布已切过来并 hydrate：否则读到的是空布局，
+    // 模型就会以为「画布什么都没有」然后重复建节点
+    const canvas = await this.ensureLayout();
+    if (!canvas) return { ok: false, error: "画布模块没起来" };
+    const layout = canvas.layout();
+    const allIds = Object.keys(layout.nodes || {});
+    const want = new Set((Array.isArray(node_ids) ? node_ids : []).filter(Boolean));
+    const needle = String(keyword || "").trim().toLowerCase();
+    let ids = allIds;
+    if (want.size) {
+      ids = allIds.filter((id) => want.has(id));
+    } else if (needle) {
+      ids = allIds.filter((id) => {
+        const b = this.briefOf(layout, id, layout.nodes[id]);
+        return `${b.name || ""} ${b.alias || ""} ${b.prompt || ""} ${b.workflow || ""} ${b.ref_name || ""}`
+          .toLowerCase().includes(needle);
+      });
+    }
+    const cap = Math.min(200, Math.max(1, Number(limit) || 60));
+    const shown = ids.slice(0, cap);
+    const nodes = shown.map((id) => this.briefOf(layout, id, layout.nodes[id]));
+    const showSet = new Set(shown);
+    const edges = (layout.edges || [])
+      .filter((edge) => showSet.has(edge.from) && showSet.has(edge.to))
+      .map((edge) => ({
+        from: edge.from, from_name: this.nodeName(layout, edge.from),
+        to: edge.to, to_name: this.nodeName(layout, edge.to),
+      }));
+    const counts = { gen: 0, asset: 0, text: 0 };
+    Object.keys(layout.gens || {}).forEach(() => { counts.gen += 1; });
+    Object.keys(layout.assets || {}).forEach(() => { counts.asset += 1; });
+    Object.keys(layout.texts || {}).forEach(() => { counts.text += 1; });
+    // 孤立节点：没有任何连线的创作节点，多半是还没接素材 / 忘了连提示词
+    const linked = new Set();
+    (layout.edges || []).forEach((edge) => { linked.add(edge.from); linked.add(edge.to); });
+    const lonely = shown.filter((id) => layout.gens?.[id] && !linked.has(id)).map((id) => this.nodeLabel(layout.gens[id]));
     const project = (State.projects || []).find((item) => item.id === State.activeId) || {};
-    return {
+    const result = {
       ok: true,
       project: { id: State.activeId, name: project.name || "" },
       view: State.viewMode,
+      canvas: {
+        total: allIds.length, counts,
+        node_count: nodes.length,
+        missing_ids: want.size ? [...want].filter((id) => !allIds.includes(id)) : [],
+        nodes, edges,
+        lonely_gens: lonely.slice(0, 12),
+        note: ids.length > shown.length ? `命中 ${ids.length} 个，只返回前 ${shown.length} 个；用 keyword / node_ids 收窄` : "",
+      },
       generation_options: {
         ratios: window.Composer?.ratios || ["1:1", "16:9", "9:16", "3:4", "4:3", "3:2", "2:3"],
         resolutions: ["1k", "1.5k", "2k"],
@@ -719,10 +887,59 @@ const AgentTools = {
         video_ratios: window.Composer?.videoRatios || ["16:9", "9:16", "1:1"],
         note: "图片节点用 ratio/resolution/batch，视频节点用 video_ratio/quality/duration",
       },
-      workflows,
-      canvas: { node_count: nodes.length, nodes, edges },
-      hint: nodes.length ? "" : "画布是空的，可以先 create_prompt_node 或 create_gen_node",
+      hint: allIds.length ? "" : "画布是空的，可以先 create_prompt_node 或 create_gen_node",
     };
+    // 只列工作流会挤掉节点信息：按 node_ids 查明细时不带工作流清单
+    if (!want.size) {
+      result.workflows = (State.workflows || []).map((wf) => ({
+        id: wf.id, name: wf.name, kind: wf.kind,
+        available: wf.available !== false,
+        needs_image: !!wf.needs_image,
+        image_optional: !!wf.image_optional,
+        images: wf.limits?.images ?? null,
+        per_task: wf.images_per_task || 1,
+        scale: wf.scale ? { min: wf.scale.min, max: wf.scale.max } : null,
+        why_disabled: wf.available === false ? (wf.unavailable_reason || "缺少节点或模型") : "",
+        ...(wf.category ? { category: wf.category } : {}),
+      }));
+    }
+    return result;
+  },
+
+  /* 单节点完全明细：完整提示词、素材、上下游、结果、任务 id */
+  async get_node({ node_id }) {
+    if (!node_id) return { ok: false, error: "缺少 node_id" };
+    const canvas = await this.ensureLayout();
+    if (!canvas) return { ok: false, error: "画布模块没起来" };
+    const layout = canvas.layout();
+    const brief = this.briefOf(layout, node_id, layout.nodes?.[node_id]);
+    if (brief.type === "unknown") {
+      return { ok: false, error: `画布上没有节点 ${node_id}`, fix: "用 get_workspace 拿准 id" };
+    }
+    const gen = layout.gens?.[node_id];
+    if (gen) {
+      const media = canvas.mediaRefsFor(node_id).map((ref) => ({
+        source: ref.source || "input", name: String(ref.name || ""), kind: ref.kind || "image", auto: !!ref.auto,
+      }));
+      // 连着上游但拿不到图（上游还没出图 / 是纯文本）：说清楚，别让模型以为已经挂好了
+      const upstream = (layout.edges || []).filter((edge) => edge.to === node_id);
+      const pending = media.length ? [] : upstream
+        .map((edge) => ({ id: edge.from, name: this.nodeName(layout, edge.from), type: this.nodeType(layout, edge.from) }))
+        .filter((row) => row.type === "gen");
+      return {
+        ok: true, ...brief,
+        full_prompt: String(gen.prompt || ""),
+        params: { ...(gen.params || {}) },
+        media,
+        results: [gen.result, ...(gen.results || [])].filter(Boolean),
+        task_ids: gen.taskIds || [],
+        width: gen.width || 0, height: gen.height || 0,
+        media_note: media.length ? "" : (pending.length
+          ? `上游 ${pending.map((row) => row.name).join("、")} 还没出图，现在挂不上图；先让上游生成再来`
+          : "还没挂任何素材；需要参考图的工作流提交会失败"),
+      };
+    }
+    return { ok: true, ...brief, raw: layout.assets?.[node_id] || layout.texts?.[node_id] || {} };
   },
 
   async get_workflow_params({ workflow_id }) {
@@ -872,7 +1089,7 @@ const AgentTools = {
     const label = this.cleanName(name);
     if (gen && label) {
       gen.alias = label;
-      canvas.save();
+      this.persist(canvas);
       canvas.render();
     }
     const media = canvas.mediaRefsFor(finalId);
@@ -941,7 +1158,7 @@ const AgentTools = {
       canvas.linkNodes(id, nodeId);
     });
     if (options.save !== false) {
-      canvas.save();
+      this.persist(canvas);
       canvas.render();
     }
     return { created, reused, ids };
@@ -1052,7 +1269,7 @@ const AgentTools = {
     }
     const made = this.materializeRefs(canvas, node_id, refs);
     const links = nodeIds.filter((id) => canvas.linkNodes(id, node_id)).length;
-    if (links || made.ids.length) canvas.save();
+    if (links || made.ids.length) this.persist(canvas);
     canvas.render();
     const media = canvas.mediaRefsFor(node_id);
     const wf = (State.workflows || []).find((item) => item.id === gen.workflow);
@@ -1076,12 +1293,165 @@ const AgentTools = {
 
   async connect_nodes({ from_node_id, to_node_id }) {
     const canvas = await this.ensureCanvas();
-    if (!canvas.byId(from_node_id)) return { ok: false, error: `没有节点 ${from_node_id}` };
+    await this.waitHydrated();
+    if (!from_node_id || !to_node_id) return { ok: false, error: "需要 from_node_id 和 to_node_id" };
+    const from = canvas.byId(from_node_id);
+    if (!from) {
+      return { ok: false, error: `没有上游节点 ${from_node_id}`, fix: "用 get_workspace 拿准 id（节点可能被删了）" };
+    }
     const target = canvas.byId(to_node_id);
-    if (!target) return { ok: false, error: `没有节点 ${to_node_id}` };
+    if (!target) {
+      return { ok: false, error: `没有下游节点 ${to_node_id}`, fix: "用 get_workspace 拿准 id" };
+    }
+    if (from_node_id === to_node_id) return { ok: false, error: "不能自己连自己" };
     if (target.type !== "gen") return { ok: false, error: "只能连到创作节点（图片 / 视频 / 提示词节点）" };
-    canvas.addEdge(from_node_id, to_node_id);
-    return { ok: true, from: from_node_id, to: to_node_id };
+    const layout = canvas.layout();
+    const edges = layout.edges || [];
+    if (edges.some((edge) => edge.from === from_node_id && edge.to === to_node_id)) {
+      return { ok: true, created: false, note: "这两个节点本来就连着，没有重复加线" };
+    }
+    // 成环检查：从下游往上游走，要是能走回上游，连上就成环了
+    const walk = (start, goal) => {
+      const seen = new Set();
+      const stack = [start];
+      while (stack.length) {
+        const id = stack.pop();
+        if (id === goal) return true;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        edges.filter((edge) => edge.from === id).forEach((edge) => stack.push(edge.to));
+      }
+      return false;
+    };
+    if (walk(to_node_id, from_node_id)) {
+      return {
+        ok: false,
+        error: `连不上：${this.nodeName(layout, to_node_id)} 已经是 ${this.nodeName(layout, from_node_id)} 的下游，再接就成环了`,
+      };
+    }
+    canvas.record();
+    const created = canvas.linkNodes(from_node_id, to_node_id);
+    // 提示词节点 / 文本节点连到空提示词的创作节点：把文本灌进去（跟画布上手连的行为一致）
+    let injected = false;
+    if (target.type === "gen" && !(target.gen.prompt || "").trim()) {
+      const text = canvas.upstreamPromptText(to_node_id);
+      if (text) {
+        target.gen.prompt = text;
+        injected = true;
+      }
+    }
+    this.persist(canvas);
+    canvas.render();
+    const inputs = (canvas.layout().edges || []).filter((edge) => edge.to === to_node_id).length;
+    return {
+      ok: true, created, from: from_node_id, from_name: this.nodeName(layout, from_node_id),
+      to: to_node_id, to_name: this.nodeName(layout, to_node_id),
+      inputs_now: inputs, injected_prompt: injected,
+    };
+  },
+
+  /* 删节点（连线一起删）。只删画布节点，作品文件 / 任务记录不动 */
+  async delete_nodes({ node_ids }) {
+    const canvas = await this.ensureCanvas();
+    await this.waitHydrated();
+    const ids = [...new Set((Array.isArray(node_ids) ? node_ids : []).filter(Boolean))];
+    if (!ids.length) return { ok: false, error: "缺少 node_ids" };
+    const existed = ids.filter((id) => canvas.byId(id));
+    const missing = ids.filter((id) => !canvas.byId(id));
+    if (!existed.length) {
+      return { ok: false, error: `这些节点都不在画布上：${ids.join("、")}`, fix: "用 get_workspace 查当前节点" };
+    }
+    const before = (canvas.layout().edges || []).length;
+    const briefs = existed.map((id) => ({ id, name: this.nodeName(canvas.layout(), id) }));
+    canvas.deleteNodes(existed);
+    const after = (canvas.layout().edges || []).length;
+    return {
+      ok: true, removed: briefs, missing,
+      edges_removed: Math.max(0, before - after),
+      node_count: Object.keys(canvas.layout().nodes || {}).length,
+      note: "只删了画布节点；作品卡片和文件还在（要删作品用作品卡片右键删除）",
+    };
+  },
+
+  /* 断线：from+to 只断这一条；只给 node_id 断它的全部连线 */
+  async disconnect_nodes({ from_node_id, to_node_id, node_id }) {
+    const canvas = await this.ensureCanvas();
+    await this.waitHydrated();
+    const layout = canvas.layout();
+    const edges = layout.edges || [];
+    if (!from_node_id && !to_node_id && !node_id) {
+      return { ok: false, error: "给 from/to 断一条，或给 node_id 断它的全部连线" };
+    }
+    const doomed = edges.filter((edge) => {
+      if (node_id) return edge.from === node_id || edge.to === node_id;
+      if (from_node_id && to_node_id) return edge.from === from_node_id && edge.to === to_node_id;
+      if (from_node_id) return edge.from === from_node_id;
+      return edge.to === to_node_id;
+    });
+    if (!doomed.length) {
+      return { ok: true, removed: 0, note: "本来就没有这条连线" };
+    }
+    canvas.record();
+    layout.edges = edges.filter((edge) => !doomed.includes(edge));
+    this.persist(canvas);
+    canvas.render();
+    return {
+      ok: true, removed: doomed.length,
+      edges: doomed.map((edge) => ({
+        from_name: this.nodeName(layout, edge.from), to_name: this.nodeName(layout, edge.to),
+      })),
+    };
+  },
+
+  /* 主动往画布上摆素材节点（作品 / ComfyUI 素材都行），可选直接连给某个创作节点 */
+  async create_asset_node({ url, source, name, kind, x, y, connect_to }) {
+    const canvas = await this.ensureCanvas();
+    await this.waitHydrated();
+    const raw = String(url || "").trim();
+    if (!raw) return { ok: false, error: "缺少 url（作品地址 /api/output/...）" };
+    const ref = this.refOf(raw);
+    if (!ref) return { ok: false, error: `认不出这个素材：${raw}` };
+    if (source && ["project", "input", "output"].includes(source)) ref.source = source;
+    if (kind && ["image", "video", "audio"].includes(kind)) ref.kind = kind;
+    const label = this.cleanName(name) || this.assetLabel(ref);
+    const existing = this.findExistingNode(canvas, ref, "");
+    if (existing) {
+      let connected = false;
+      if (connect_to && canvas.byId(connect_to)) {
+        connected = canvas.linkNodes ? canvas.linkNodes(existing, connect_to) : false;
+        if (connected) { this.persist(canvas); canvas.render(); }
+      }
+      return {
+        ok: true, reused: true, node_id: existing,
+        name: this.nodeName(canvas.layout(), existing), connected_to: connected ? connect_to : "",
+        note: "画布上已经有这个素材的节点，复用它（没有重复建）",
+      };
+    }
+    const base = connect_to ? canvas.byId(connect_to) : null;
+    const id = canvas.addMediaAsset({
+      ref, kind: ref.kind || "image", name: label,
+      origin: ref.name, url: raw,
+      x: Number.isFinite(Number(x)) ? Number(x) : (base ? (base.x ?? 0) - 320 : 60),
+      y: Number.isFinite(Number(y)) ? Number(y) : (base ? (base.y ?? 0) : 60),
+      taskId: ((State.tasks || []).find((task) => (task.images || []).includes(raw)) || {}).id || "",
+    });
+    if (!id) return { ok: false, error: "建素材节点失败（名字为空？）" };
+    let connected = false;
+    if (connect_to) {
+      if (!canvas.byId(connect_to)) {
+        this.persist(canvas);
+        canvas.render();
+        return { ok: true, node_id: id, reused: false, name: label, warn: `素材节点已建，但没有节点 ${connect_to} 可连` };
+      }
+      connected = canvas.linkNodes(id, connect_to);
+    }
+    this.persist(canvas);
+    canvas.render();
+    canvas.select?.(id);
+    return {
+      ok: true, node_id: id, reused: false, name: label, kind: ref.kind || "image",
+      source: ref.source, connected_to: connected ? connect_to : "",
+    };
   },
 
   async update_node({ node_id, prompt, workflow_id, name, x, y }) {
@@ -1090,8 +1460,12 @@ const AgentTools = {
     if (!node) return { ok: false, error: `没有节点 ${node_id}` };
     const layout = canvas.layout();
     canvas.record();
-    if (node.type === "text" && typeof prompt === "string") {
-      layout.texts[node_id].text = prompt;
+    if (node.type === "text") {
+      if (typeof prompt === "string") layout.texts[node_id].text = prompt;
+      if (typeof name === "string") layout.texts[node_id].title = name.trim().slice(0, 40);
+    }
+    if (node.type === "asset" && typeof name === "string") {
+      layout.assets[node_id].alias = name.trim().slice(0, 40);
     }
     if (node.type === "gen") {
       if (typeof name === "string") layout.gens[node_id].alias = name.trim().slice(0, 40);
@@ -1110,7 +1484,7 @@ const AgentTools = {
         y: Number.isFinite(Number(y)) ? Number(y) : pos.y,
       };
     }
-    canvas.save();
+    this.persist(canvas);
     canvas.render();
     return { ok: true, node_id, updated: this.nodeBrief(canvas.byId(node_id)) };
   },
@@ -1136,7 +1510,7 @@ const AgentTools = {
       if (gen) gen.alias = clean;
       else if (asset) asset.alias = clean;
       else return { ok: false, error: "找不到对应的作品，用 get_recent_works 查真实 task_id" };
-      canvas.save();
+      this.persist(canvas);
       canvas.render();
       return { ok: true, node_id, name: clean, target: "canvas", note: "只改了画布显示名（这张图没有作品记录）" };
     }
@@ -1144,7 +1518,7 @@ const AgentTools = {
     task.name = result?.task_name ?? clean;
     if (gen) gen.alias = clean;
     if (asset) asset.alias = clean;
-    canvas.save();
+    this.persist(canvas);
     canvas.render();
     return {
       ok: true, task_id: task.id, node_id: node_id || "", name: clean,
@@ -1160,7 +1534,7 @@ const AgentTools = {
     if (!Object.keys(clean).length) return { ok: false, error: "没有可用的参数键" };
     canvas.record();
     gen.params = { ...(gen.params || {}), ...clean };
-    canvas.save();
+    this.persist(canvas);
     canvas.render();
     return { ok: true, node_id, params: clean };
   },
@@ -1194,17 +1568,27 @@ const AgentTools = {
     // 老节点 / 模型选错：LLM 工作流挂在图片节点上，提交会走普通生成路径，图里全是 example.png 占位
     if (wf?.kind === "llm" && gen.kind !== "prompt") {
       gen.kind = "prompt";
-      canvas.save();
+      this.persist(canvas);
       canvas.render();
     }
     const media = canvas.mediaRefsFor(node_id).filter((ref) => (ref.kind || "image") === "image");
     if (wf?.needs_image && !media.length && !gen.params?.image) {
       const need = Math.max(1, Number(wf.images_per_task) || 1);
+      // 连着上游但上游还没出图：这才是「看着挂了、其实没图」，得说清楚
+      const layoutNow = canvas.layout();
+      const idle = (layoutNow.edges || [])
+        .filter((edge) => edge.to === node_id && layoutNow.gens?.[edge.from])
+        .map((edge) => layoutNow.gens[edge.from])
+        .filter((up) => !(up.result || "").trim());
       return {
         ok: false,
         node_id,
-        error: `「${wf.name || wf.id}」需要 ${need} 张参考图，这个节点还没挂图`,
-        fix: "用 attach_media 挂图（urls 传作品地址），或在 create_gen_node 时直接给 image_url",
+        error: idle.length
+          ? `「${wf.name || wf.id}」需要 ${need} 张参考图，但上游 ${idle.map((up) => this.nodeLabel(up)).join("、")} 还没出图，现在没有图可用`
+          : `「${wf.name || wf.id}」需要 ${need} 张参考图，这个节点还没挂图`,
+        fix: idle.length
+          ? "先 submit_generation 上游节点并 wait_tasks，出图后再提交这个；或换成不需要参考图的工作流"
+          : "用 attach_media 挂图，或 create_asset_node + connect_nodes 摆一个素材节点过来",
       };
     }
     const prompt = (gen.prompt || "").trim() || canvas.upstreamPromptText(node_id);
@@ -1216,7 +1600,7 @@ const AgentTools = {
     const label = this.cleanName(name);
     if (label) {
       gen.alias = label;
-      canvas.save();
+      this.persist(canvas);
       canvas.render();
     }
     canvas.select(node_id);
@@ -1437,7 +1821,7 @@ const AgentTools = {
           gen.results = [url];
           gen.alias = name || "成片";
         }
-        canvas.save();
+        this.persist(canvas);
         canvas.render();
         canvas.select(nodeId);
         // 布局可能被异步 hydrate 整个换掉：落盘前再确认一次，丢了就重挂一次
@@ -1450,7 +1834,7 @@ const AgentTools = {
             result: url, results: [url], alias: name || "成片",
           });
           nodeId = id;
-          canvas.save();
+          this.persist(canvas);
           canvas.render();
         }
       } catch { /* 摆画布失败不影响成片本身 */ }

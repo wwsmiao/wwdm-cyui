@@ -62,6 +62,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "这种格式，别让卡片全变成提示词前几个字。用户自己直接生成的作品不传 name，保持提示词截断 10 字。\n"
     "- 挂参考图认名字不认顺序：get_recent_works 每条带 label / node_id / images[]，"
     "按 label 挑对图，再把 node_id 放 from_node_ids 或 url 放 urls。别猜「第几张」。\n"
+    "- 画布是活的，按「先看 → 再改 → 复查」来：动手前 get_workspace（节点带名字、上下游、素材、状态），"
+    "改完再 get_workspace 或 get_node 核对结果，不要凭记忆假设。\n"
+    "- 画布操作工具：create_gen_node / create_prompt_node / duplicate_node 建；update_node 改提示词/工作流/名字/位置；"
+    "set_node_params 改参数；connect_nodes 连线（会拒绝成环、重复连线不叠加）；disconnect_nodes 断线；"
+    "delete_nodes 删节点（连带连线，不动作品文件）；create_asset_node 把作品或 ComfyUI 素材摆成素材节点；"
+    "attach_media 给节点挂图；arrange_canvas 整理。要删/要断就先拿准 id，别猜。\n"
+    "- 删除和断线是不可逆的（撤销栈只能救最近一步）：一次只删该删的，删完报清楚删了哪些、还剩几个节点。\n"
     "- 视频片段要拼成一条成片，只能用 compose_video（按镜头顺序给 task_ids）；"
     "不要建视频节点再 attach_media 挂多段 mp4——那是多参考工作流，接不了视频。\n"
     "- 做 MiniMax H3 系的视频（minimax-h3-首帧/多参考/首尾帧），提示词必须先经提示词技能处理："
@@ -251,7 +258,7 @@ class Agent:
         }
         # 工具声明由前端给（工具本体也在前端执行），这里只负责透传给模型
         if isinstance(tools, list) and tools:
-            body["tools"] = tools[:24]
+            body["tools"] = tools[:40]
             body["tool_choice"] = "auto"
         data = self._post(f"{conf['base_url']}/chat/completions", body, conf["api_key"],
                           conf.get("proxy"))

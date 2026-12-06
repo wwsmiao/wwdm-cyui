@@ -30,6 +30,33 @@ const Canvas = {
   init() {
     this.layouts = this.readStore();
     this.bind();
+    // 关页面 / 刷新时把还没写盘的布局用 beacon 补一刀：
+    // 500ms 防抖还没来得及发出去就刷新，改动会丢（Agent 改完画布立刻刷新就会踩到）
+    window.addEventListener("pagehide", () => this.flushSave(true));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") this.flushSave(true);
+    });
+  },
+
+  /* 立刻把当前布局写进服务端（不等防抖）。beacon=true 用 sendBeacon，页面正在卸载也能发出去 */
+  flushSave(beacon = false) {
+    const pid = this.projectId || State.activeId;
+    const layout = pid ? this.layouts[pid] : null;
+    if (!pid || !layout) return Promise.resolve();
+    clearTimeout(this._saveTimer);
+    this._saveTimer = null;
+    if (beacon) {
+      try {
+        const body = JSON.stringify({ layout });
+        const blob = new Blob([body], { type: "application/json" });
+        // beacon 有 64KB 上限：太大就退回普通请求（至少已在 localStorage 里）
+        if (navigator.sendBeacon && blob.size < 60000) {
+          navigator.sendBeacon(`/api/projects/${pid}/layout`, blob);
+          return Promise.resolve();
+        }
+      } catch { /* 发送失败就算了，本地还有一份 */ }
+    }
+    return API.saveProjectLayout(pid, layout).catch(() => {});
   },
 
   readStore() {
@@ -38,6 +65,11 @@ const Canvas = {
   },
 
   save() {
+    // 打一个「最后改动时间」：hydrate 时按新旧取舍，别让服务端的旧副本盖掉刚改的
+    try {
+      const layout = this.layout();
+      if (layout) layout.saved_at = Date.now();
+    } catch { /* 忽略 */ }
     try { localStorage.setItem(this.STORE, JSON.stringify(this.layouts)); }
     catch { /* 隐私模式下写不进去也不影响当次使用 */ }
     // 服务端也存一份：localStorage 换浏览器 / 换域名 / 清缓存就没了，服务端才是底稿
@@ -72,9 +104,25 @@ const Canvas = {
           API.saveProjectLayout(projectId, local).catch(() => {});
         }
       } else {
-        // 服务端存过就以它为准，哪怕是空的（用户可能主动清空了画布）
-        this.layouts[projectId] = remote;
-        try { localStorage.setItem(this.STORE, JSON.stringify(this.layouts)); } catch { /* 忽略 */ }
+        // 谁更新用谁：刚改完就刷新时，本地比服务端新（服务端可能是 500ms 前的老副本）
+        const remoteStamp = Number(remote.saved_at || 0);
+        const localStamp = Number(local.saved_at || 0);
+        if (localStamp && remoteStamp && localStamp > remoteStamp) {
+          this.layouts[projectId] = local;
+          API.saveProjectLayout(projectId, { ...local, saved_at: localStamp }).catch(() => {});
+        } else if (remoteStamp || !localStamp) {
+          // 服务端存过就以它为准，哪怕是空的（用户可能主动清空了画布）
+          this.layouts[projectId] = remote;
+          try { localStorage.setItem(this.STORE, JSON.stringify(this.layouts)); } catch { /* 忽略 */ }
+        } else {
+          // 老数据没有时间戳：本地有条目就按本地（随后迁上去）
+          if (score(local) > score(remote)) {
+            this.layouts[projectId] = local;
+            API.saveProjectLayout(projectId, local).catch(() => {});
+          } else {
+            this.layouts[projectId] = remote;
+          }
+        }
       }
     } catch { /* 服务端暂时不可用：继续用本地缓存，下次再同步 */ }
     finally {
