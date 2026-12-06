@@ -499,3 +499,65 @@
   border: 1px solid rgba(214, 245, 58, .3);
 }
 .agent-resume button:hover { background: rgba(214, 245, 58, .26); }
+
+/* ---------- 折叠块 / 表格：长内容默认收起，点开看全文 ---------- */
+.agent-fold {
+  margin: 8px 0; border: 1px solid #2c3032; border-radius: 9px;
+  background: rgba(255, 255, 255, .02); overflow: hidden;
+}
+.agent-fold > summary {
+  cursor: pointer; padding: 7px 11px; font-size: 11.5px; color: #cfd6c4;
+  background: rgba(255, 255, 255, .035); list-style: none;
+  display: flex; align-items: center; gap: 6px;
+}
+.agent-fold > summary::-webkit-details-marker { display: none; }
+.agent-fold > summary::before {
+  content: "▸"; color: var(--muted-2); font-size: 10px; transition: transform .15s;
+}
+.agent-fold[open] > summary::before { transform: rotate(90deg); }
+.agent-fold > summary:hover { color: #eef3e6; }
+.agent-fold-body {
+  padding: 9px 12px 3px; border-top: 1px solid #262a2c;
+  max-height: 460px; overflow: auto;
+}
+.agent-fold-body::-webkit-scrollbar { width: 6px; }
+.agent-fold-body::-webkit-scrollbar-thumb { background: #3a3f3b; border-radius: 3px; }
+
+.agent-table { margin: 8px 0; overflow-x: auto; }
+.agent-table::-webkit-scrollbar { height: 6px; }
+.agent-table::-webkit-scrollbar-thumb { background: #3a3f3b; border-radius: 3px; }
+.agent-table table { border-collapse: collapse; font-size: 11px; min-width: 100%; }
+.agent-table th, .agent-table td {
+  border: 1px solid #2c3032; padding: 5px 8px; text-align: left;
+  vertical-align: top; white-space: nowrap;
+}
+.agent-table th { background: rgba(214, 245, 58, .07); color: #e7eed9; font-weight: 600; }
+.agent-table td { color: #cfd6c4; }
+.agent-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, .018); }
+
+.agent-bubble blockquote {
+  margin: 8px 0; padding: 6px 10px; border-left: 2px solid rgba(214, 245, 58, .5);
+  background: rgba(214, 245, 58, .05); color: #cfd6c4; font-size: 11.5px;
+}
+
+/* ---------- 步骤行：可点开看完整返回 ---------- */
+.agent-step.has-out { cursor: pointer; }
+.agent-step.has-out .label { text-decoration: underline dotted rgba(255, 255, 255, .22); text-underline-offset: 3px; }
+.agent-step.has-out:hover .label { color: #eaf0e0; }
+.agent-step .label { white-space: normal; }
+.agent-step-out { padding: 2px 0 6px 39px; }
+.agent-step-out pre {
+  margin: 0; padding: 8px 10px; border-radius: 8px;
+  background: #151817; border: 1px solid #2c3032;
+  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; line-height: 1.6;
+  color: #b9c0b2; white-space: pre-wrap; word-break: break-word;
+  max-height: 340px; overflow: auto;
+}
+.agent-step-out pre::-webkit-scrollbar { width: 6px; height: 6px; }
+.agent-step-out pre::-webkit-scrollbar-thumb { background: #3a3f3b; border-radius: 3px; }
+
+/* ---------- 这一轮失败 ---------- */
+.agent-fail { color: #e29a9a; margin: 0 0 6px; }
+.agent-fail-hint { color: var(--muted-2); font-size: 11px; line-height: 1.7; margin: 0; }
+.agent-step .label { flex: 1; min-width: 0; }
+.agent-step.open .label { color: #eef3e6; }

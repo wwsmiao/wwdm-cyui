@@ -509,7 +509,8 @@ const Agent = {
         reader.onerror = reject;
         reader.readAsDataURL(file);
       }).catch(() => "");
-      if (url) this.pendingImages.push(url);
+      // 同时留一份原始 File：发送时要传上服务器、落到画布素材节点
+      if (url) this.pendingImages.push({ url, file, name: file.name || "上传图片" });
     }
     this.renderAttachments();
   },
@@ -578,9 +579,9 @@ const Agent = {
           <em>${this.sizeLabel(doc.chars)}字</em>
           <button data-drop-doc="${index}" title="移除">${icon("close")}</button>
         </span>`),
-      ...this.pendingImages.map((url, index) => `
-        <span class="thumb">
-          <img src="${url}" alt="">
+      ...this.pendingImages.map((item, index) => `
+        <span class="thumb" title="${escapeHtml(item.name || "")}">
+          <img src="${item.url}" alt="">
           <button data-drop-image="${index}" title="移除">${icon("close")}</button>
         </span>`),
     ].join("");
@@ -614,10 +615,43 @@ const Agent = {
   /* 气泡里不要把整份剧本铺出来：只显示正文 + 附件名 */
   splitAttachments(text) {
     const raw = typeof text === "string" ? text : String(text?.find?.((p) => p.type === "text")?.text || "");
-    const at = raw.indexOf("\n\n【附件：");
-    if (at < 0) return { body: raw, docs: [] };
+    const marks = ["\n\n【附件：", "\n\n【我上传的图片（"].map((mark) => raw.indexOf(mark)).filter((at) => at >= 0);
+    if (!marks.length) return { body: raw, docs: [] };
+    const at = Math.min(...marks);
     const docs = [...raw.matchAll(/【附件：(.+?)（(\d+) 字）】/g)].map((m) => ({ name: m[1], chars: Number(m[2]) }));
     return { body: raw.slice(0, at), docs };
+  },
+
+  /* 上传的图片：传进 ComfyUI input → 在画布上摆成素材节点，返回给模型看的节点清单 */
+  async uploadImagesToCanvas(images) {
+    const notes = [];
+    if (!window.AgentTools?.create_asset_node) return ["- 画布工具没加载，图片只传给了模型，没落到画布"];
+    for (const item of images) {
+      const label = item.name || "上传图片";
+      try {
+        if (!item.file) throw new Error("文件已失效，请重新拖一次");
+        const res = await API.uploadReferences([item.file], State.activeId);
+        const prepared = (res?.items || [])[0];
+        if (!prepared?.name) throw new Error(res?.error || "服务器没返回文件名");
+        const source = prepared.source || "input";
+        const url = API.comfyFileUrl(source, prepared.name);
+        const node = await AgentTools.create_asset_node({
+          url, source, name: prepared.origin || label,
+        });
+        if (node?.ok && node.node_id) {
+          notes.push(`- ${node.node_id}「${node.name || label}」${node.reused ? "（复用画布上已有的同图节点）" : ""}`);
+          toast(`「${label}」已放到画布`);
+        } else {
+          notes.push(`- 「${label}」上传了但没落到画布：${node?.error || "未知原因"}`);
+          toast(`「${label}」没落到画布：${node?.error || "未知原因"}`, true);
+        }
+      } catch (error) {
+        const reason = String(error?.message || error);
+        notes.push(`- 「${label}」上传失败：${reason}`);
+        toast(`「${label}」上传失败：${reason}`, true);
+      }
+    }
+    return notes;
   },
 
   /* ---------------- 对话 ---------------- */
@@ -642,10 +676,17 @@ const Agent = {
     const fallback = docs.length
       ? "我上传了文档，先通读，再按我接下来说的要求处理。"
       : "看看这些图，给我一些创作建议。";
-    const merged = this.composeWithDocs(text || fallback, docs);
+    let merged = this.composeWithDocs(text || fallback, docs);
+    // 图片先传上服务器再落到画布：模型拿到节点 id 才能把这些图当参考图/素材用
+    if (images.length) {
+      const notes = await this.uploadImagesToCanvas(images);
+      if (notes.length) {
+        merged += `\n\n【我上传的图片（已经放到画布上了，直接用节点 id）】\n${notes.join("\n")}`;
+      }
+    }
     const content = images.length
       ? [{ type: "text", text: merged },
-         ...images.map((url) => ({ type: "image_url", image_url: { url } }))]
+         ...images.map((item) => ({ type: "image_url", image_url: { url: item.url } }))]
       : merged;
 
     this.messages.push({ role: "user", content });
@@ -670,8 +711,13 @@ const Agent = {
     this.runBubble = bubble;
     try {
       const result = await this.runAgentLoop();
-      this.messages.push({ role: "assistant", content: result.reply });
-      this.typewrite(this.currentBubble(bubble), result.reply);
+      let reply = result.reply || "";
+      // 有步骤失败就明说一句，别让用户对着「已完成」的清单猜哪里出错了
+      if (this._runFail) {
+        reply += `\n\n> 本轮有 ${this._runFail} 步失败：点上面「失败·…」那一行能展开看原始报错和修复建议。`;
+      }
+      this.messages.push({ role: "assistant", content: reply });
+      this.typewrite(this.currentBubble(bubble), reply);
       this.speak(result.reply);
       if (result.model) $("#agentHeadModel").textContent = result.model;
       this.saveHistory();
@@ -682,7 +728,10 @@ const Agent = {
         target.innerHTML = `<p class="agent-aborted">已停止这一轮。已完成的画布操作和作品都在，随时可以继续。</p>`;
         this.saveHistory();
       } else {
-        target.innerHTML = `<p style="color:#e29a9a">${escapeHtml(error.message)}</p>`;
+        const reason = String(error?.message || error || "未知错误").trim() || "未知错误";
+        target.innerHTML = `<p class="agent-fail"><strong>这一轮没跑完</strong>：${escapeHtml(reason)}</p>`
+          + `<p class="agent-fail-hint">已经做过的画布操作和作品都保留着。可以直接再发一次，或换个小一点的模型；`
+          + `上面的步骤点一下能看完整报错。本轮按原文记进对话历史。</p>`;
         // 别 pop：失败时只 push 过用户消息，pop 会把「刚上传的剧本 + 提问」一起删掉
         this.persistHistory();
       }
@@ -838,6 +887,7 @@ const Agent = {
     const convo = this.contextMessages();
     const tools = this.toolsEnabled() ? AgentTools.declare() : undefined;
     const limit = this.roundLimit();
+    this._runFail = 0;
     let model = "";
     // 只读工具重复调用没有意义（模型想二刷同一份细则时纯浪费轮次），第二次起直接告诉它别再读
     const readOnly = new Set(["list_skills", "read_skill", "read_skill_file"]);
@@ -856,7 +906,7 @@ const Agent = {
         const name = call.function?.name || "";
         const args = this.parseArgs(call.function?.arguments);
         this.setPhase(this.toolLabel(name).replace(/^正在/, ""));
-        const row = this.appendStep(`正在${this.toolLabel(name)}…`, "busy");
+        const row = this.appendStep(`正在${this.toolLabel(name)}${this.stepHint(name, args)}…`, "busy");
         const key = `${name}:${JSON.stringify(args)}`;
         const times = seen.get(key) || 0;
         seen.set(key, times + 1);
@@ -868,7 +918,8 @@ const Agent = {
           result = await AgentTools.run(name, args);
         }
         if (this.stopping) throw this.abortError();
-        this.finishStep(row, name, result);
+        this.finishStep(row, name, result, args);
+        if (result?.ok === false) this._runFail = (this._runFail || 0) + 1;
         // 技能正文上万字、画布现场带 28 个工作流，3500/4000 都会砍半，模型只能再查一遍；按工具分档
         const budget = name.startsWith("read_skill") ? 11000
           : (name === "get_workspace" || name === "get_workflow_params") ? 9000
@@ -903,10 +954,18 @@ const Agent = {
       } catch (error) {
         if (this.stopping) throw this.abortError();
         lastError = error;
+        // 超时/断网这类，报错原文（AbortError / Failed to fetch）用户看不懂，换成能行动的说明
+        const raw = String(error?.message || error || "");
+        const readable = timedOut
+          ? `模型 ${Math.round(LIMIT / 1000)} 秒没有响应（多半是排队或网络断了）`
+          : /Failed to fetch|NetworkError|load failed/i.test(raw)
+            ? "连不上模型接口（网络断开 / 代理不通 / 接口地址写错）"
+            : raw || "模型没有返回内容";
+        lastError = new Error(readable);
         // 配置类错误（Key 无效 / 余额 / 模型名错）重试没意义，直接报
-        const fatal = /返回 (401|402|403|404)/.test(String(error?.message || ""));
-        if (attempt > 0 || fatal) throw error;
-        this.setPhase(timedOut ? "模型超时，自动重试" : "连接断开，自动重试");
+        const fatal = /返回 (401|402|403|404)/.test(raw);
+        if (attempt > 0 || fatal) throw lastError;
+        this.setPhase(`${readable}，自动重试 1 次`);
         await new Promise((resolve) => setTimeout(resolve, 1200));
       } finally {
         clearTimeout(timer);
@@ -990,19 +1049,104 @@ const Agent = {
     return row;
   },
 
-  finishStep(row, name, result) {
+  finishStep(row, name, result, args) {
     const ok = result?.ok !== false;
     row.classList.remove("busy");
     row.classList.add(ok ? "ok" : "error");
     const label = row.querySelector(".label");
     if (!label) return;
-    let detail = "";
-    if (!ok) detail = `：${result?.error || "失败"}`;
-    else if (name === "create_gen_node" || name === "create_prompt_node") detail = `（${result.node_id}）`;
-    else if (name === "connect_nodes") detail = "";
-    else if (name === "submit_generation") detail = result.status === "running" || result.status === "queued" ? "（已提交）" : "";
-    else if (name === "set_lora") detail = result.lora ? `（${result.lora}）` : "";
-    label.textContent = `${ok ? "已完成" : "失败"}·${this.toolLabel(name).replace(/^正在/, "")}${detail}`;
+    const hint = this.stepHint(name, args || {});
+    const detail = this.stepDetail(name, result);
+    if (!ok) {
+      const reason = String(result?.error || result?.note || "失败").replace(/\s+/g, " ").slice(0, 120);
+      label.textContent = `失败·${this.toolLabel(name)}${hint}：${reason}`;
+    } else {
+      label.textContent = `已完成·${this.toolLabel(name)}${hint}${detail}`;
+    }
+    // 每次调用的完整返回都能点开看（失败时含原始报错与修复建议），不再只留一行小字
+    this.attachStepOutput(row, { tool: name, args: args || {}, result });
+  },
+
+  /* 执行中的一句话：让用户看到这次到底在读哪个技能 / 哪个工作流 / 几个任务 */
+  stepHint(name, args) {
+    const a = args || {};
+    const cut = (text, n) => {
+      const str = String(text || "").replace(/\s+/g, " ").trim();
+      return str.length > n ? `${str.slice(0, n)}…` : str;
+    };
+    if (name === "read_skill") return a.skill_id ? `《${cut(a.skill_id, 30)}》` : "";
+    if (name === "read_skill_file") {
+      const target = a.path || (a.skill_id ? a.skill_id : "");
+      return target ? `《${cut(target, 34)}》` : "";
+    }
+    if (name === "get_workspace") return a.keyword ? `（筛选：${cut(a.keyword, 14)}）` : "";
+    if (name === "get_workflow_params" || name === "set_workflow_params") return a.workflow_id ? `（${cut(a.workflow_id, 28)}）` : "";
+    if (name === "create_gen_node") return a.name ? `（${cut(a.name, 18)}）` : (a.workflow_id ? `（${cut(a.workflow_id, 24)}）` : "");
+    if (name === "create_prompt_node") return a.title ? `（${cut(a.title, 18)}）` : "";
+    if (name === "submit_generation") return a.node_id ? `（${cut(a.node_id, 14)}）` : "";
+    if (name === "wait_tasks") return Array.isArray(a.task_ids) ? `（${a.task_ids.length} 个任务）` : "";
+    if (name === "connect_nodes") return a.from_node_id ? `（${cut(a.from_node_id, 12)} → ${cut(a.to_node_id, 12)}）` : "";
+    if (name === "disconnect_nodes") return a.node_id ? `（${cut(a.node_id, 12)}）` : "";
+    if (name === "delete_nodes") return Array.isArray(a.node_ids) ? `（${a.node_ids.length} 个节点）` : "";
+    if (name === "create_asset_node") return a.name ? `（${cut(a.name, 18)}）` : "";
+    if (name === "rename_asset") return a.name ? `（改成 ${cut(a.name, 16)}）` : "";
+    if (name === "compose_video") return Array.isArray(a.task_ids) ? `（${a.task_ids.length} 段）` : "";
+    if (name === "ask_user") return a.question ? `（${cut(a.question, 18)}）` : "";
+    if (name === "attach_media") return a.node_id ? `（${cut(a.node_id, 14)}）` : "";
+    return "";
+  },
+
+  /* 完成后的补充信息：字数、节点 id、任务数、完成度…（有就显示，没有就空） */
+  stepDetail(name, result) {
+    if (!result) return "";
+    if (name === "read_skill") {
+      const chars = String(result.content || "").length;
+      return chars ? `（${chars} 字${result.truncated ? "，已截断" : ""}）` : "";
+    }
+    if (name === "read_skill_file") return `（${String(result.content || "").length} 字）`;
+    if (name === "get_workspace") {
+      const count = Array.isArray(result.nodes) ? result.nodes.length : 0;
+      const edges = Array.isArray(result.edges) ? result.edges.length : 0;
+      return count ? `（${count} 个节点 / ${edges} 条连线）` : "";
+    }
+    if (name === "create_gen_node" || name === "create_prompt_node") {
+      return result.node_id ? `（${result.node_id}${result.name ? `「${result.name}」` : ""}）` : "";
+    }
+    if (name === "create_asset_node") return result.node_id ? `（${result.node_id}）` : "";
+    if (name === "submit_generation") {
+      const ids = Array.isArray(result.task_ids) ? result.task_ids : (result.task_id ? [result.task_id] : []);
+      return ids.length ? `（${result.status || "已提交"} · ${ids.length} 个任务）` : "";
+    }
+    if (name === "wait_tasks") {
+      return Number.isFinite(result.total) ? `（${result.done || 0}/${result.total} 完成${result.waited_sec ? `，等了 ${result.waited_sec}s` : ""}）` : "";
+    }
+    if (name === "set_lora") return result.lora ? `（${result.lora}）` : "";
+    if (name === "connect_nodes") return result.from_name ? `（${result.from_name} → ${result.to_name || ""}）` : "";
+    if (name === "compose_video") return result.name ? `（${result.name}）` : "";
+    if (name === "ask_user") return "（已展开选项）";
+    return "";
+  },
+
+  /* 完整返回：默认收起，点一下这行就能看（失败时也看得到原始报错） */
+  attachStepOutput(row, payload) {
+    let text = "";
+    try { text = JSON.stringify(payload.result ?? {}, null, 2); } catch { text = String(payload.result); }
+    const head = `${payload.tool}(${JSON.stringify(payload.args || {})})`;
+    const body = `${head}\n${text}`;
+    if (!body.trim()) return;
+    row.classList.add("has-out");
+    row.title = "点一下看完整返回";
+    const out = document.createElement("div");
+    out.className = "agent-step-out";
+    out.hidden = true;
+    const pre = document.createElement("pre");
+    pre.textContent = body.length > 12000 ? `${body.slice(0, 12000)}\n…（太长，只显示前 12000 字）` : body;
+    out.appendChild(pre);
+    row.after(out);
+    row.addEventListener("click", () => {
+      out.hidden = !out.hidden;
+      row.classList.toggle("open", !out.hidden);
+    });
   },
 
   /* 历史只存对话文本（工具过程不入历史，需要时模型自己 get_workspace 查）。
@@ -1451,8 +1595,23 @@ const Agent = {
     this.body.scrollTop = this.body.scrollHeight;
   },
 
-  /* 极简 Markdown：标题 / 列表 / 代码块 / 行内代码 / 粗体 / 换行 */
+  /* Markdown：标题 / 列表 / 表格 / 代码块 / 行内代码 / 粗体 / 引用 / <details> 折叠块 */
   md(text) {
+    // 折叠块先摘出来：内层正文按 markdown 再渲染一遍，用户能点开看全文
+    const folds = [];
+    const kept = String(text || "").replace(/<details([^>]*)>([\s\S]*?)<\/details>/gi, (_, attrs, inner) => {
+      const sm = inner.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
+      const title = ((sm ? sm[1] : "详情") || "详情").trim();
+      const body = sm ? inner.replace(sm[0], "") : inner;
+      const open = /\bopen\b/i.test(attrs) ? " open" : "";
+      folds.push(`<details class="agent-fold"${open}><summary>${escapeHtml(title)}</summary>`
+        + `<div class="agent-fold-body">${this.md(body)}</div></details>`);
+      return `\u0001F${folds.length - 1}\u0001`;
+    });
+    return this.mdBlocks(kept).replace(/\u0001F(\d+)\u0001/g, (_, index) => folds[Number(index)] || "");
+  },
+
+  mdBlocks(text) {
     const blocks = [];
     let source = escapeHtml(String(text || "")).replace(/\r\n/g, "\n");
     source = source.replace(/```([\s\S]*?)```/g, (_, code) => {
@@ -1465,33 +1624,71 @@ const Agent = {
     const closeList = () => {
       if (list) { out.push(list === "ul" ? "</ul>" : "</ol>"); list = null; }
     };
-    lines.forEach((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) { closeList(); return; }
-      if (/^\u0000\d+\u0000$/.test(trimmed)) { closeList(); out.push(blocks[Number(trimmed.replace(/\u0000/g, ""))]); return; }
+    const isRow = (line) => /^\s*\|.*\|\s*$/.test(line);
+    const isSplit = (line) => /^\s*\|[\s:|-]+\|\s*$/.test(line);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) { closeList(); continue; }
+      if (/^\u0000\d+\u0000$/.test(trimmed)) {
+        closeList();
+        out.push(blocks[Number(trimmed.replace(/\u0000/g, ""))]);
+        continue;
+      }
+      // 折叠块是块级元素，不能包进 <p>（否则浏览器会自动闭合，版面乱掉）
+      if (/^\u0001F\d+\u0001$/.test(trimmed)) {
+        closeList();
+        out.push(trimmed);
+        continue;
+      }
+      // 表格：表头行 + 分隔行 + 若干数据行（技能里的资产清单/分镜表都靠它）
+      if (isRow(trimmed) && i + 1 < lines.length && isSplit(lines[i + 1])) {
+        closeList();
+        const head = this.mdCells(trimmed);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && isRow(lines[i])) { rows.push(this.mdCells(lines[i])); i += 1; }
+        i -= 1;
+        out.push(`<div class="agent-table"><table><thead><tr>`
+          + head.map((cell) => `<th>${cell}</th>`).join("")
+          + `</tr></thead><tbody>`
+          + rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")
+          + `</tbody></table></div>`);
+        continue;
+      }
       const heading = trimmed.match(/^(#{1,4})\s+(.*)$/);
       if (heading) {
         closeList();
         out.push(`<p><strong>${heading[2]}</strong></p>`);
-        return;
+        continue;
+      }
+      const quote = trimmed.match(/^>\s?(.*)$/);
+      if (quote) {
+        closeList();
+        out.push(`<blockquote>${this.inline(quote[1])}</blockquote>`);
+        continue;
       }
       const bullet = trimmed.match(/^[-*]\s+(.*)$/);
       if (bullet) {
         if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
         out.push(`<li>${this.inline(bullet[1])}</li>`);
-        return;
+        continue;
       }
       const ordered = trimmed.match(/^\d+[.)]\s+(.*)$/);
       if (ordered) {
         if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
         out.push(`<li>${this.inline(ordered[1])}</li>`);
-        return;
+        continue;
       }
       closeList();
       out.push(`<p>${this.inline(trimmed)}</p>`);
-    });
+    }
     closeList();
     return out.join("");
+  },
+
+  mdCells(line) {
+    const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    return inner.split("|").map((cell) => this.inline(cell.trim()));
   },
 
   inline(text) {

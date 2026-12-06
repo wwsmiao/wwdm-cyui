@@ -1783,10 +1783,20 @@ const AgentTools = {
       await new Promise((resolve) => setTimeout(resolve, 4000));
       await Promise.all([...pending].map(poke));
     }
+    const rows = Object.values(final);
+    const failed = rows.filter((row) => ["error", "failed", "cancelled", "unknown"].includes(row.status));
+    // 失败必须把原始报错带出来：以前只回 ok:false，界面只剩「失败」两个字，用户只能干等
+    const errorText = failed
+      .map((row) => `${row.prompt || row.workflow || "任务"}：${row.error || row.status}`)
+      .join("；")
+      .slice(0, 600);
     return {
-      ok: Object.values(final).every((row) => row.status === "done"),
+      ok: rows.length === ids.length && rows.every((row) => row.status === "done"),
+      error: failed.length ? `生成失败——${errorText}` : "",
+      fix: failed.length ? "按报错处理：显存不足就降分辨率/时长或减少同批任务；缺模型/节点就先补装；不要原样重跑" : "",
       waited_sec: Math.round((Date.now() - start) / 1000),
-      done: Object.values(final).filter((row) => row.status === "done").length,
+      done: rows.filter((row) => row.status === "done").length,
+      failed: failed.length,
       total: ids.length,
       pending: [...pending],
       tasks: final,
