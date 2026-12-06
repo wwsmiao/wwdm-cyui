@@ -28,10 +28,21 @@ const Agent = {
   historyPicked: new Set(),  // 历史面板里勾选的会话
   historyProject: "",        // 上一次同步用的项目 id：切项目要重新拉会话
   archiveDocChars: 12000,   // 历史里单份附件最多存这么多字：本地 localStorage / 服务端各一份，太大装不下
+  runPhase: "",             // 当前在干什么（显示在「思考中」旁边，用户能看出还活着）
+  runStarted: 0,
+  runNote: null,            // 正在跑的提示行 DOM
+  runTimer: null,           // 心跳：每 500ms 刷一次耗时
+  _typeTimer: null,         // 打字机定时器
+  _stopTimer: null,
 
   /* 本地缓存的键：按项目分，换项目不会串味 */
   historyCacheKey() {
-    return `wwdm-agent-history:${State?.activeId || "default"}`;
+    let pid = State?.activeId || "";
+    if (!pid) {
+      // 首次启动时 activeId 可能还没回来：用上次记住的项目，总比读 "default" 强
+      try { pid = localStorage.getItem("wwdm-project") || ""; } catch { /* 忽略 */ }
+    }
+    return `wwdm-agent-history:${pid || "default"}`;
   },
 
   /* ---------------- 初始化 ---------------- */
@@ -49,7 +60,10 @@ const Agent = {
     this.restoreLayout();
     this.restoreHistory();
     this.renderWelcome();
-    this.loadConfig().then(() => this.syncServerHistory());
+    this.loadConfig().then(() => this.syncServerHistory().then(() => {
+      // 上次「跑到一半刷新 / 关页面」：清掉残留标记；对话末尾会显示「继续」条
+      this.clearRunMark();
+    }));
     // 刷新前正开着面板：等配置回来再打开，避免「记录其实在、界面却收着」
     if (localStorage.getItem("wwdm-agent-open") === "1") {
       setTimeout(() => {
@@ -197,6 +211,12 @@ const Agent = {
     this.body.addEventListener("click", (event) => {
       const skill = event.target.closest("[data-skill]");
       if (skill) return this.useSkill(Number(skill.dataset.skill));
+      if (event.target.closest("[data-agent-resume]")) {
+        if (this.busy) return;
+        this.input.value = "继续";
+        this.autosize();
+        return this.send();
+      }
       if (event.target.closest("[data-agent-shuffle]")) {
         this.visibleSkills = this.pickSkills();
         return this.renderWelcome();
@@ -634,29 +654,35 @@ const Agent = {
     this.pendingDocs = [];
     this.renderAttachments();
     this.autosize();
+    // 先置 busy 再渲染：否则「最后一条是用户消息」会被当成待续，闪一下「继续」条
+    this.busy = true;
+    this.stopping = false;
+    this.awaitingResume = false;
     this.renderMessages();
     // 先把「我发了什么」存下来：模型还没回就刷新 / 被中断时，至少不会连提问都丢
     this.saveHistory();
+    // 运行时标记：刷新后靠它判断「上一轮被打断了」，并给出继续入口
+    this.beginRun(text || merged);
 
-    this.busy = true;
-    this.stopping = false;
     this.orb.classList.add("thinking");
     this.setRunning(true);
     const bubble = this.appendPending();
+    this.runBubble = bubble;
     try {
       const result = await this.runAgentLoop();
       this.messages.push({ role: "assistant", content: result.reply });
-      this.typewrite(bubble, result.reply);
+      this.typewrite(this.currentBubble(bubble), result.reply);
       this.speak(result.reply);
       if (result.model) $("#agentHeadModel").textContent = result.model;
       this.saveHistory();
     } catch (error) {
+      const target = this.currentBubble(bubble);
       if (error?.aborted || this.stopping) {
         // 中断不是失败：已经做过的步骤都保留，只把这一轮停掉
-        bubble.innerHTML = `<p class="agent-aborted">已停止这一轮。已完成的画布操作和作品都在，随时可以继续。</p>`;
+        target.innerHTML = `<p class="agent-aborted">已停止这一轮。已完成的画布操作和作品都在，随时可以继续。</p>`;
         this.saveHistory();
       } else {
-        bubble.innerHTML = `<p style="color:#e29a9a">${escapeHtml(error.message)}</p>`;
+        target.innerHTML = `<p style="color:#e29a9a">${escapeHtml(error.message)}</p>`;
         // 别 pop：失败时只 push 过用户消息，pop 会把「刚上传的剧本 + 提问」一起删掉
         this.persistHistory();
       }
@@ -664,8 +690,12 @@ const Agent = {
       this.busy = false;
       this.stopping = false;
       this.chatAbort = null;
+      this.endRun();
       this.orb.classList.remove("thinking");
       this.setRunning(false);
+      // 兜底：这一步期间对话区万一被别处重建（切视图 / 会话同步 / 刷新恢复），
+      // 气泡就脱离 DOM 了，回复写进去也看不见。发现对不上就按消息重画一遍。
+      this.syncDom(bubble);
     }
   },
 
@@ -679,14 +709,123 @@ const Agent = {
     btn.querySelector("use")?.setAttribute("href", on ? "#i-stop" : "#i-send");
   },
 
-  /* 用户点停止：掐掉在飞的请求 + 让工具循环立刻收手 */
+  /* 用户点停止：掐掉在飞的请求 + 让工具循环立刻收手 + 界面立刻给出反馈 */
   stop() {
-    if (!this.busy) return;
+    if (!this.busy) {
+      // 没有在跑请求，但回复还在逐字打：点一下直接出全文
+      if (this._typeFinish) { this._typeFinish(); return; }
+      return;
+    }
     this.stopping = true;
+    this.setPhase("正在停止");
     try { this.chatAbort?.abort(); } catch { /* 已经结束就无所谓 */ }
     window.AgentTools?.abort?.();
-    $("#agentSend").title = "正在停止…";
+    const btn = $("#agentSend");
+    if (btn) {
+      btn.classList.add("stopping");
+      btn.title = "正在停止…";
+    }
+    this.appendStep("已请求停止，正在收尾…");
     toast("已中断本轮", true);
+    // 工具可能正在收尾（比如 ffmpeg 拼接），最多几秒；超时就告诉用户在等什么，别让他以为卡死
+    clearTimeout(this._stopTimer);
+    this._stopTimer = setTimeout(() => {
+      if (this.busy) this.setPhase("等工具收尾（最多几秒）");
+    }, 4000);
+  },
+
+  /* ---------------- 运行态：心跳 / 超时 / 断线恢复 ---------------- */
+  runKey() {
+    return "wwdm-agent-run";
+  },
+
+  beginRun(promptText = "") {
+    this.runStarted = Date.now();
+    this.runPhase = "模型思考中";
+    try {
+      localStorage.setItem(this.runKey(), JSON.stringify({
+        pid: State?.activeId || "",
+        session: this.sessionId || "",
+        at: this.runStarted,
+        prompt: String(promptText || "").slice(0, 200),
+      }));
+    } catch { /* 隐私模式写不进去不影响对话 */ }
+    this.startHeartbeat();
+  },
+
+  endRun() {
+    this.stopHeartbeat();
+    clearTimeout(this._stopTimer);
+    this.runPhase = "";
+    this.runNote = null;
+    this.runBubble = null;
+    try { localStorage.removeItem(this.runKey()); } catch { /* 忽略 */ }
+  },
+
+  startHeartbeat() {
+    this.stopHeartbeat();
+    this.runTimer = setInterval(() => {
+      // 对话区被别处重建过（切视图 / 会话同步等）：把运行中的气泡补回来，别让用户看着空白
+      if (this.busy && (!this.runNote || !this.runNote.isConnected)) this.rebuildRunningView();
+      this.paintRunNote();
+    }, 500);
+    this.paintRunNote();
+  },
+
+  /* 运行中被重建：按消息重画，再挂一个新的「思考中」气泡 */
+  rebuildRunningView() {
+    if (!this.busy) return;
+    this.renderMessages();
+    this.runBubble = this.appendPending();
+  },
+
+  stopHeartbeat() {
+    if (this.runTimer) clearInterval(this.runTimer);
+    this.runTimer = null;
+  },
+
+  setPhase(text) {
+    this.runPhase = text || "处理中";
+    this.paintRunNote();
+  },
+
+  /* 「思考中 · 32s」：模型一轮要 30 秒以上是常态，没有这个用户会以为断线了 */
+  paintRunNote() {
+    const note = this.runNote;
+    if (!note || !note.isConnected) return;
+    const sec = Math.round((Date.now() - (this.runStarted || Date.now())) / 1000);
+    const slow = sec >= 90 ? " · 响应较慢，可点右下角停止" : "";
+    note.textContent = `${this.runPhase || "处理中"} · ${sec}s${slow}`;
+  },
+
+  /* 对话区是否还是「这一轮」的 DOM：气泡被重建过就按消息重画 */
+  syncDom(bubble) {
+    if (!this.opened) return;
+    const rendered = this.body.querySelectorAll(".agent-msg").length;
+    let lost = !bubble || !bubble.isConnected || rendered !== this.messages.length;
+    // 数字对得上也可能「气泡在、内容空」（被清空过）：最后一条助手消息必须有字
+    if (!lost) {
+      const tail = this.messages[this.messages.length - 1];
+      if (tail?.role === "assistant" && tail.content) {
+        const bubbles = this.body.querySelectorAll(".agent-msg:not(.user) .agent-bubble");
+        const lastBubble = bubbles[bubbles.length - 1];
+        const text = (lastBubble?.innerText || "").trim();
+        if (text.length < 2) lost = true;
+      }
+    }
+    if (lost) this.renderMessages();
+  },
+
+  /* 当前有效的气泡：中途被重建过就用新挂的那个 */
+  currentBubble(fallback) {
+    if (this.runBubble && this.runBubble.isConnected) return this.runBubble;
+    return fallback;
+  },
+
+  /* 刷新/关页面会把正在飞的模型请求掐掉。这里只清理残留标记；
+     真正给用户的说明放在对话末尾的「继续」条里（不进历史，避免每刷新一次多一条）。 */
+  clearRunMark() {
+    try { localStorage.removeItem(this.runKey()); } catch { /* 忽略 */ }
   },
 
   /* 是否启用画布工具（设置里可以关掉） */
@@ -706,9 +845,8 @@ const Agent = {
     window.AgentTools?.resume?.();
     for (let round = 0; round < limit; round += 1) {
       if (this.stopping) throw this.abortError();
-      this.chatAbort = new AbortController();
-      const res = await API.agentChat(convo, tools, { signal: this.chatAbort.signal });
-      this.chatAbort = null;
+      this.setPhase(round ? `第 ${round + 1} 轮 · 模型思考中` : "模型思考中");
+      const res = await this.chatOnce(convo, tools);
       model = res.model || model;
       const calls = res.tool_calls || [];
       if (!calls.length) return { reply: res.reply || "（没有内容）", model };
@@ -717,6 +855,7 @@ const Agent = {
         if (this.stopping) throw this.abortError();
         const name = call.function?.name || "";
         const args = this.parseArgs(call.function?.arguments);
+        this.setPhase(this.toolLabel(name).replace(/^正在/, ""));
         const row = this.appendStep(`正在${this.toolLabel(name)}…`, "busy");
         const key = `${name}:${JSON.stringify(args)}`;
         const times = seen.get(key) || 0;
@@ -745,6 +884,38 @@ const Agent = {
     return { reply: await this.wrapUp(convo, limit), model, finished: true };
   },
 
+  /* 单次模型往返：带看门狗（模型不回就自己断，别干等）+ 一次自动重试（网关抖一下就重连，
+     不让整轮任务因为一次超时直接死掉）。 */
+  async chatOnce(convo, tools) {
+    const LIMIT = 190000;   // 后端请求超时 180s，前端早点放手，避免白等
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.stopping) throw this.abortError();
+      const ctrl = new AbortController();
+      this.chatAbort = ctrl;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { ctrl.abort(); } catch { /* 已经结束 */ }
+      }, LIMIT);
+      try {
+        return await API.agentChat(convo, tools, { signal: ctrl.signal });
+      } catch (error) {
+        if (this.stopping) throw this.abortError();
+        lastError = error;
+        // 配置类错误（Key 无效 / 余额 / 模型名错）重试没意义，直接报
+        const fatal = /返回 (401|402|403|404)/.test(String(error?.message || ""));
+        if (attempt > 0 || fatal) throw error;
+        this.setPhase(timedOut ? "模型超时，自动重试" : "连接断开，自动重试");
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      } finally {
+        clearTimeout(timer);
+        this.chatAbort = null;
+      }
+    }
+    throw lastError || new Error("模型没有响应");
+  },
+
   /* 中断信号：跟网络失败区分开，上层按「已停止」处理而不是报错 */
   abortError() {
     const error = new Error("已停止");
@@ -758,14 +929,12 @@ const Agent = {
       + "请基于上面已经拿到的信息直接给出最终答复：先说已完成的部分和产出（文件/节点/参数），"
       + "再说还差什么、下一步建议，最后一行注明「要继续做就说继续」。";
     try {
-      this.chatAbort = new AbortController();
-      const res = await API.agentChat([...convo.slice(-30), { role: "user", content: nudge }],
-        undefined, { signal: this.chatAbort.signal });
-      this.chatAbort = null;
+      this.setPhase("整理结论");
+      const res = await this.chatOnce([...convo.slice(-30), { role: "user", content: nudge }], undefined);
       const text = (res.reply || "").trim();
       if (text) return text;
     } catch (error) {
-      if (error?.aborted) throw error;
+      if (error?.aborted || this.stopping) throw this.abortError();
       /* 收尾也失败就退回静态说明，至少不吞掉已完成的步骤 */
     }
     return `工具调用用满了 ${limit} 轮，先停在这里。上面每一步的结果都还在，要继续就说「继续」。`;
@@ -800,6 +969,15 @@ const Agent = {
       read_skill: "查阅技能说明",
       read_skill_file: "查阅技能细则",
       ask_user: "等你选一下",
+      wait_tasks: "等待出图/出片",
+      attach_media: "挂参考素材",
+      get_recent_works: "翻作品库",
+      compose_video: "拼接成片",
+      list_workflows: "查看工作流",
+      arrange_canvas: "整理画布",
+      delete_node: "删除节点",
+      duplicate_node: "复制节点",
+      run_prompt: "运行提示词",
     }[name] || `执行 ${name}`;
   },
 
@@ -891,7 +1069,8 @@ const Agent = {
   /* 本地缓存 + 服务端各存一份：localStorage 会被清、换端口就换 origin，服务端那份才是兜底 */
   persistHistory(messages) {
     const list = (Array.isArray(messages) ? messages : this.archiveMessages()).slice(-20);
-    const stamp = Date.now();
+    // 统一用「秒」：服务端 updated_at 是秒，本地存毫秒会和它没法比（旧缓存还会压住服务端的新版本）
+    const stamp = Math.floor(Date.now() / 1000);
     this.historyStamp = stamp;
     try {
       localStorage.setItem(this.historyCacheKey(), JSON.stringify({
@@ -914,9 +1093,11 @@ const Agent = {
       const raw = JSON.parse(localStorage.getItem(this.historyCacheKey()) || "null");
       if (Array.isArray(raw)) return { messages: raw, updated_at: 0, session_id: "" };   // 旧格式
       const messages = Array.isArray(raw?.messages) ? raw.messages : [];
+      // 老版本存的是毫秒：读的时候折算成秒，否则永远比服务端「新」，本地旧副本会一直赢
+      const stamp = Number(raw?.updated_at) || 0;
       return {
         messages,
-        updated_at: Number(raw?.updated_at) || 0,
+        updated_at: stamp > 1e12 ? Math.round(stamp / 1000) : stamp,
         session_id: String(raw?.session_id || ""),
       };
     } catch {
@@ -997,6 +1178,7 @@ const Agent = {
       this.sessionId = made?.id || "";
       this.sessionTitle = "";
       this.messages = [];
+      this.awaitingResume = false;
       this.historyStamp = 0;
       try { localStorage.removeItem(this.historyCacheKey()); } catch { /* 忽略 */ }
       this.body.innerHTML = "";
@@ -1125,6 +1307,7 @@ const Agent = {
       const data = await API.activateAgentSession(id, State?.activeId || "");
       this.sessionId = data.id || id;
       this.sessionTitle = data.title || "";
+      this.awaitingResume = false;
       this.messages = this.cleanMessages(data.messages);
       this.historyStamp = Number(data.updated_at) || 0;
       this.body.innerHTML = "";
@@ -1190,8 +1373,11 @@ const Agent = {
   appendPending() {
     const wrap = document.createElement("div");
     wrap.className = "agent-msg assistant";
-    wrap.innerHTML = `<div class="avatar">薇</div><div class="agent-bubble"><span class="agent-typing"></span></div>`;
+    wrap.innerHTML = `<div class="avatar">薇</div><div class="agent-bubble">
+      <span class="agent-typing"></span><em class="agent-run-note"></em></div>`;
     this.body.appendChild(wrap);
+    this.runNote = wrap.querySelector(".agent-run-note");
+    this.paintRunNote();
     this.scrollToEnd();
     return wrap.querySelector(".agent-bubble");
   },
@@ -1218,23 +1404,45 @@ const Agent = {
           </div>
         </div>`;
     }).join("");
+    // 最后一条是用户提问、又没有回复（刷新/中断/失败）：给一个「继续」入口，不用重新描述需求
+    const tail = this.messages[this.messages.length - 1];
+    const pending = !this.busy && (tail?.role === "user" || this.awaitingResume);
+    if (pending) {
+      this.body.insertAdjacentHTML("beforeend", `
+        <div class="agent-resume">
+          <span>这一轮还没跑完（刷新页面会中断正在跑的请求；已完成的画布操作和作品都还在）</span>
+          <button data-agent-resume>继续</button>
+        </div>`);
+    }
     this.scrollToEnd();
   },
 
+  /* 打字机：用 setTimeout 而不是 requestAnimationFrame——标签页在后台时 rAF 会停，
+     回复就永远打不完（用户看着就是「卡住不动，点一下才继续」）。 */
   typewrite(el, text) {
-    const total = Math.min(1500, Math.max(320, text.length * 6));
+    if (!el) return;
+    const total = Math.min(1200, Math.max(240, text.length * 4));
     const start = performance.now();
+    const finish = () => {
+      this._typeFinish = null;
+      clearTimeout(this._typeTimer);
+      if (!el.isConnected) return;
+      el.innerHTML = this.md(text);
+      const index = this.messages.length - 1;
+      el.insertAdjacentHTML("beforeend",
+        `<button class="agent-copy" data-agent-copy="${index}">${icon("text")}复制</button>`);
+      this.scrollToEnd();
+    };
+    if (document.hidden) return finish();
+    this._typeFinish = finish;
+    clearTimeout(this._typeTimer);
     const step = () => {
+      if (!el.isConnected) return;
       const ratio = Math.min(1, (performance.now() - start) / total);
       el.textContent = text.slice(0, Math.ceil(text.length * ratio));
       this.scrollToEnd();
-      if (ratio < 1) requestAnimationFrame(step);
-      else {
-        el.innerHTML = this.md(text);
-        const index = this.messages.length - 1;
-        el.insertAdjacentHTML("beforeend", `<button class="agent-copy" data-agent-copy="${index}">${icon("text")}复制</button>`);
-        this.scrollToEnd();
-      }
+      if (ratio < 1) this._typeTimer = setTimeout(step, 60);
+      else finish();
     };
     step();
   },

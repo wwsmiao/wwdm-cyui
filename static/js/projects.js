@@ -6,6 +6,7 @@ const Projects = {
     const data = await API.listProjects();
     State.projects = data.projects;
     State.activeId = data.active_id;
+    try { localStorage.setItem("wwdm-project", State.activeId || ""); } catch { /* 忽略 */ }
     this.renderTitle();
     this.renderDrawer();
     // 每个项目各自一套 AI 对话：切项目后让 Agent 重新对齐会话

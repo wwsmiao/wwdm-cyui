@@ -170,7 +170,10 @@ async function bootstrap() {
   // 局部重绘弹窗（作品卡片 → 画面修复 → 局部重绘）
   if (typeof MaskEditor !== "undefined") MaskEditor.init();
   // AI Agent（独立模块：悬浮球 + 面板 + 设置接入）
-  if (typeof Agent !== "undefined") Agent.init();
+  // 注意：必须等 Projects.load 之后 init——它要按当前项目对齐会话，
+  // 早点 init 时 activeId 还是空串，会先按 "default" 读缓存、再被服务端会话覆盖，
+  // 表现就是「刷新后对话像断了 / 显示的不是这个项目的记录」。
+  // 初始化先不在这里做，见下方 await Projects.load() 之后。
   // 工作台内联编辑器（顶层 const，不挂 window，直接按标识符调用）
   if (typeof WbEdit !== "undefined") WbEdit.init();
   Notes.init();
@@ -184,11 +187,15 @@ async function bootstrap() {
 
   try {
     await Projects.load();
+    // 项目定了再起 Agent：会话按项目分，早起会读错缓存
+    if (typeof Agent !== "undefined") Agent.init();
     await Composer.init();
     await Works.load();
     await Monitor.refreshStats();
   } catch (error) {
     Dialog.warn({ title: "操作失败", message: error.message });
+    // 项目没拉起来也得把对话装上，否则整个 Agent 都点不开
+    if (typeof Agent !== "undefined" && !Agent.orb) Agent.init();
   }
 
   // 刷新后停在离开时的页面（文本 / 卡片 / 画布）：
