@@ -91,7 +91,8 @@ class TaskManager:
 
     # ---------- 对外 ----------
     def submit(self, project_id: str, prompt: str, workflow_id: str,
-               params: dict | None = None, workflow_params: dict | None = None) -> dict:
+               params: dict | None = None, workflow_params: dict | None = None,
+               name: str = "") -> dict:
         """workflow_params：可选。传了就用这份快照跑（「按原图再生成一张」），
         不传就用设置里当前保存的参数。快照会存进任务，之后执行期间改设置也不影响这条任务。"""
         params = {**DEFAULT_PARAMS, **(params or {})}
@@ -114,6 +115,8 @@ class TaskManager:
             "id": "t_" + uuid.uuid4().hex[:10],
             "project_id": project_id,
             "prompt": prompt.strip(),
+            # 素材名（可选）：卡片标题与落盘文件名共用，空则退回提示词前 10 字
+            "name": " ".join(str(name or "").split())[:40],
             "workflow": workflow_id,
             "kind": self.workflows.kind_of(workflow_id),
             "model": effective.get("unet") or self.workflows.model_of(workflow_id),
@@ -708,9 +711,11 @@ class TaskManager:
         duration = None
         for index, item in enumerate(files):
             suffix = Path(item.get("filename", "image.png")).suffix or ".png"
-            # 文件名带时间戳 + 提示词摘要：多张图靠序号区分，不同任务不重名
-            filename = output_name(task.get("prompt") or "", index, len(files), suffix,
-                                   task.get("created_at"))
+            # 文件名带时间戳 + 名字：有自定义名就用它（AI 起的素材名，卡片/文件名共用），
+            # 否则退回提示词前 10 个字。多张图靠序号区分，不同任务不重名。
+            label = str(task.get("name") or "").strip()
+            filename = output_name(label or task.get("prompt") or "", index, len(files), suffix,
+                                   task.get("created_at"), limit=32 if label else 10)
             data = self.comfy.view_bytes(item)
             target = folder / filename
             target.write_bytes(data)

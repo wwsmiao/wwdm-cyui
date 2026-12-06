@@ -236,7 +236,7 @@ const Works = {
     card.addEventListener("pointercancel", stop);
   },
 
-  /* 素材显示名：用户改过就用自定义名，否则用提示词摘要（多张带序号），最后兜底文件名 */
+  /* 素材显示名：单张素材名 > 手工改名 > 任务名（AI 起的素材名）> 提示词前 10 字 > 文件名 */
   titleOf(task, url) {
     if (!task) return decodeURIComponent(String(url || "").split("/").pop() || "未命名");
     const map = task.image_names || {};
@@ -245,12 +245,16 @@ const Works = {
     if (map[key]) return map[key];
     if (map[file]) return map[file];
     const list = task.images || [];
+    const index = list.indexOf(key);
+    const suffix = list.length > 1 ? ` #${index >= 0 ? index + 1 : 1}` : "";
+    // AI 自己起的素材名：卡片、画布、文件名共用一个（文件名里就是这个）
+    const named = String(task.name || "").replace(/\s+/g, " ").trim();
+    if (named) return `${named}${suffix}`;
     const prompt = String(task.prompt || "").replace(/\s+/g, " ").trim();
     if (prompt) {
-      const short = prompt.length > 16 ? `${prompt.slice(0, 16)}…` : prompt;
-      if (list.length <= 1) return short;
-      const index = list.indexOf(key);
-      return `${short} #${index >= 0 ? index + 1 : 1}`;
+      // 没有专门命名时按提示词前 10 个字（跟落盘文件名一致）
+      const short = prompt.length > 10 ? `${prompt.slice(0, 10)}…` : prompt;
+      return `${short}${suffix}`;
     }
     return file || "未命名";
   },

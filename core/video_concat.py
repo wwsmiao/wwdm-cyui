@@ -119,7 +119,7 @@ class VideoConcat:
             stem = str(name or "").strip() or "成片"
             stem = "".join(ch for ch in stem if ch not in '\\/:*?"<>|')[:40] or "成片"
             now = int(time.time())
-            final = folder / output_name(stem, 0, 1, ".mp4", now)
+            final = folder / output_name(stem, 0, 1, ".mp4", now, limit=32)
             shutil.move(str(merged), str(final))
             info = _probe(ffmpeg, final)
             width, height = _size_of(info)
@@ -136,6 +136,7 @@ class VideoConcat:
             "id": task_id,
             "project_id": project["id"],
             "prompt": stem,
+            "name": stem,
             "workflow": "video-concat",
             "kind": "video",
             "model": "",

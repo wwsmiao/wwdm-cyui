@@ -165,7 +165,22 @@ ask_user({ question: "分镜和生成模式这样定行吗？", options: [
 
 **一批最多 2 张**（1.5k 出图慢，4 张会排队很久）。出完给用户看图，确认人物长相和场景质感，再往下。
 
-做法：`create_gen_node(kind="image", workflow_id=..., prompt=..., params=...)` → `submit_generation` → 收 `task_ids` → 建完这一批再 `wait_tasks`。
+做法：`create_gen_node(kind="image", workflow_id=..., prompt=..., name=..., params=...)` → `submit_generation` → 收 `task_ids` → 建完这一批再 `wait_tasks`。
+
+**每张资产都要给 `name`**（卡片、画布、文件名共用），格式固定，后期挑素材才不会抓瞎：
+
+| 资产 | name 写法 |
+|---|---|
+| 人物主图 | `定妆 沈砚` / `定妆 阿绡` |
+| 人物四视图 | `四视图 沈砚` |
+| 场景主场景 | `主场景 驿站堂屋` |
+| 场景派生角度 | `堂屋 反打` / `堂屋 桌面近景` / `堂屋 门口风雪` |
+| 道具主图 / 角度 | `道具 木簪油灯` / `道具 木簪 侧面` |
+| 首帧 | `镜03 首帧` |
+| 视频 | `镜03 沈砚推门` |
+| 成片 | `第1集 成片` |
+
+已经出好的作品要改名用 `rename_asset({ node_id | task_id, name })`（只改显示名，已落盘的文件名不变）。
 
 **一个造型一套资产**：同一角色换装、受伤、年龄变化（穿越前后、战损版、夜行装）都算不同资产，各出一套（主图 + 四视图），id 带后缀（`char-linfan-modern` / `char-linfan-ancient`）。不要用同一张图硬套两个造型。
 

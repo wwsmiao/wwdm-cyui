@@ -40,15 +40,19 @@ create_gen_node({
   kind: "image",
   workflow_id: "qwen-image-2.1-文生图",
   prompt: "<按 visual-planner 的提示词>",
+  name: "镜03 沈砚推门",          // 可选但强烈建议：卡片 / 画布 / 文件名共用
   params: { custom: true, custom_width: 1200, custom_height: 1200, batch: 1 },
   x: 0, y: 0
 })
-→ submit_generation({ node_id })
+→ submit_generation({ node_id, name: "镜03 沈砚推门" })
 → wait_tasks({ task_ids: [...], timeout_sec: 300 })
 ```
 
 要点：
 
+- **给素材起名**：`name` 会同时成为卡片标题、画布节点名和落盘文件名。做多镜时统一用
+  「镜03 沈砚推门」「定妆 沈砚」「主场景 驿站堂屋」这种格式；用户自己直接点的生成不用给，按提示词前 10 字。
+  已经出好的作品要改名用 `rename_asset({ node_id | task_id, name })`（只改显示名，文件已落盘不变）。
 - `submit_generation` 返回 `task_ids`，**必须**接着 `wait_tasks`，不要提交完就说「已生成」。
 - 一批最多 4 张（`batch` 或节点数），12GB 显存下再多就排队变慢。
 - 出图失败：先看 `wait_tasks` 返回的状态和报错；模型缺失会在返回的 `model_warnings` 里点名，把缺的模型告诉用户，不要偷偷换工作流。

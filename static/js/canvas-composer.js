@@ -772,6 +772,8 @@ const CanvasComposer = {
           prompt,
           workflow: gen.workflow,
           params: { ...gen.params, ...extra },
+          // 画布上给这个节点起的名字：作品的卡片名与文件名都用它（留空则按提示词前 10 字）
+          name: gen.alias || "",
         });
         if (task?.id) taskIds.push(task.id);
         if (task?.warnings?.length) toast(task.warnings[0], true);

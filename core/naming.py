@@ -8,7 +8,7 @@
 import re
 import time
 
-BAD_CHARS = re.compile(r'[\\/:*?"<>|#%\x00-\x1f]+')
+BAD_CHARS = re.compile(r'[\\/:*?"<>|#%\x00-\x1f，。、；：！？（）【】「」“”‘’]+')
 SPACES = re.compile(r"\s+")
 RESERVED = {"CON", "PRN", "AUX", "NUL",
             *(f"COM{i}" for i in range(1, 10)),
@@ -21,7 +21,7 @@ def safe_stem(text: str, limit: int = 24) -> str:
     stem = SPACES.sub(" ", stem).strip(" ._-#")
     if not stem:
         return ""
-    stem = stem[:limit].strip(" ._-#")
+    stem = stem[:limit].strip(" ._-#，。、；：,.!?！？")
     return "" if stem.upper() in RESERVED else stem
 
 
@@ -30,9 +30,14 @@ def stamp_of(created_at: float | None = None) -> str:
 
 
 def output_name(prompt: str, index: int = 0, total: int = 1,
-                suffix: str = ".png", created_at: float | None = None) -> str:
-    """作品落盘文件名，例：20261122-080124_改白色连衣裙_01.png"""
-    stem = safe_stem(prompt) or "作品"
+                suffix: str = ".png", created_at: float | None = None,
+                limit: int = 10) -> str:
+    """作品落盘文件名，例：20261122-080124_改白色连衣裙_01.png
+
+    limit：提示词摘要的截断字数。普通生成按 10 个字截断；
+    手动/AI 起的名字传更大的值，让「卡片名 = 文件名」完整保留。
+    """
+    stem = safe_stem(prompt, limit) or "作品"
     serial = f"_{index + 1:02d}" if total > 1 else ""
     ext = suffix if str(suffix).startswith(".") else f".{suffix}"
     return f"{stamp_of(created_at)}_{stem}{serial}{ext or '.png'}"

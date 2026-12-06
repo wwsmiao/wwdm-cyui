@@ -234,6 +234,7 @@ def generate():
         project_id, prompt, workflow_id,
         data.get("params"),
         snapshot,
+        data.get("name") or "",
     )
     return jsonify(task), 202
 
@@ -408,8 +409,11 @@ def rename_media(task_id):
     data = request.get_json(silent=True) or {}
     url = str(data.get("url") or "").strip()
     name = str(data.get("name") or "").strip()[:60]
+    # 不传地址 = 改整条作品的名字（卡片、画布、图库都用它）
     if not url:
-        return jsonify({"error": "缺少素材地址"}), 400
+        projects.update_task(task_id, name=name)
+        return jsonify({"ok": True, "url": "", "name": name,
+                        "image_names": task.get("image_names") or {}, "task_name": name})
     names = dict(task.get("image_names") or {})
     if name:
         names[url] = name

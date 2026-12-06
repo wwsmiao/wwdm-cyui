@@ -101,6 +101,11 @@ const AgentTools = {
                 type: "array", items: { type: "string" },
                 description: "从多个已出图节点连线（顺序即参考图 1、2、3…）；跟 image_url / image_urls 可以混用",
               },
+              name: {
+                type: "string",
+                description: "素材名（强烈建议给）：作品的卡片标题、画布节点、落盘文件名共用这一个名字，"
+                  + "例如「镜03 沈砚推门」「定妆 沈砚」。留空则用提示词前 10 字。",
+              },
               x: { type: "number" },
               y: { type: "number" },
             },
@@ -127,17 +132,35 @@ const AgentTools = {
         type: "function",
         function: {
           name: "update_node",
-          description: "改已有节点：提示词、绑定的工作流、位置。",
+          description: "改已有节点：提示词、绑定的工作流、位置、显示名（name）。改名会影响之后生成的作品名。",
           parameters: {
             type: "object",
             properties: {
               node_id: { type: "string" },
+              name: { type: "string", description: "节点显示名 / 之后生成的作品名，例如「定妆 沈砚」" },
               prompt: { type: "string" },
               workflow_id: workflowId,
               x: { type: "number" },
               y: { type: "number" },
             },
             required: ["node_id"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "rename_asset",
+          description: "给已经生成好的作品改名：卡片标题、画布节点、图库都用这一个名字（已落盘的文件名不会变）。"
+            + "做多镜素材时用它统一命名，之后一眼能看出哪张是哪一镜。",
+          parameters: {
+            type: "object",
+            properties: {
+              node_id: { type: "string", description: "画布节点 id（和 task_id 二选一）" },
+              task_id: { type: "string", description: "作品/任务 id（和 node_id 二选一）" },
+              name: { type: "string", description: "新名字，例如「镜03 沈砚推门」" },
+            },
+            required: ["name"],
           },
         },
       },
@@ -160,10 +183,13 @@ const AgentTools = {
         type: "function",
         function: {
           name: "submit_generation",
-          description: "提交某个创作节点的生成任务。提交前请确认提示词非空、工作流匹配、需要参考图的已连线。",
+          description: "提交某个创作节点的生成任务。提交前请确认提示词非空、工作流匹配、需要参考图的已连线。可以顺手给个 name，成品的卡片名/文件名就用它。",
           parameters: {
             type: "object",
-            properties: { node_id: { type: "string" } },
+            properties: {
+              node_id: { type: "string" },
+              name: { type: "string", description: "素材名（可选）：卡片标题 + 落盘文件名共用，例如「镜03 沈砚推门」" },
+            },
             required: ["node_id"],
           },
         },
@@ -769,7 +795,7 @@ const AgentTools = {
     return { ok: true, node_id: id, type: "text", text: options.text.slice(0, 120) };
   },
 
-  async create_gen_node({ kind, workflow_id, prompt, params, from_node_id, from_node_ids, image_url, image_urls, x, y }) {
+  async create_gen_node({ kind, workflow_id, prompt, params, from_node_id, from_node_ids, image_url, image_urls, name, x, y }) {
     const canvas = await this.ensureCanvas();
     let nodeKind = ["image", "video", "prompt", "audio"].includes(kind) ? kind : "image";
     const data = {};
@@ -842,16 +868,29 @@ const AgentTools = {
     }
     const made = refs.length ? this.materializeRefs(canvas, finalId, refs) : { created: [], reused: [], ids: [] };
     const gen = canvas.layout().gens[finalId];
+    // 名字落在节点上：提交时带给后端，卡片的标题与落盘文件名都用它
+    const label = this.cleanName(name);
+    if (gen && label) {
+      gen.alias = label;
+      canvas.save();
+      canvas.render();
+    }
     const media = canvas.mediaRefsFor(finalId);
     return {
       ok: true, node_id: finalId, kind: nodeKind,
-      workflow: gen?.workflow || "", prompt: (gen?.prompt || "").slice(0, 120),
+      workflow: gen?.workflow || "", name: gen?.alias || "",
+      prompt: (gen?.prompt || "").slice(0, 120),
       params: gen?.params ? { ratio: gen.params.ratio, resolution: gen.params.resolution, batch: gen.params.batch } : null,
       connected_from: from_node_id || (options.fromIds || []).join(",") || null,
       asset_nodes: made.ids,
       media_count: media.length,
       media: media.map((ref) => ({ source: ref.source, name: String(ref.name || "").slice(-60) })),
     };
+  },
+
+  /* 素材名：合并多余空格、截 40 字；空串表示「没起名」 */
+  cleanName(value) {
+    return String(value || "").replace(/\s+/g, " ").trim().slice(0, 40);
   },
 
   /* 参考图从哪来：作品地址 → 画布上的「素材节点」→ 连线进创作节点。
@@ -1045,7 +1084,7 @@ const AgentTools = {
     return { ok: true, from: from_node_id, to: to_node_id };
   },
 
-  async update_node({ node_id, prompt, workflow_id, x, y }) {
+  async update_node({ node_id, prompt, workflow_id, name, x, y }) {
     const canvas = await this.ensureCanvas();
     const node = canvas.byId(node_id);
     if (!node) return { ok: false, error: `没有节点 ${node_id}` };
@@ -1055,6 +1094,7 @@ const AgentTools = {
       layout.texts[node_id].text = prompt;
     }
     if (node.type === "gen") {
+      if (typeof name === "string") layout.gens[node_id].alias = name.trim().slice(0, 40);
       if (typeof prompt === "string") layout.gens[node_id].prompt = prompt;
       if (workflow_id) {
         if (!(State.workflows || []).some((wf) => wf.id === workflow_id)) {
@@ -1075,6 +1115,43 @@ const AgentTools = {
     return { ok: true, node_id, updated: this.nodeBrief(canvas.byId(node_id)) };
   },
 
+  /* 给已生成的作品改名：卡片 / 画布 / 图库共用；已落盘的文件名不变 */
+  async rename_asset({ node_id, task_id, name }) {
+    const clean = this.cleanName(name);
+    if (!clean) return { ok: false, error: "缺少 name" };
+    const canvas = await this.ensureCanvas();
+    const layout = canvas.layout();
+    const gen = node_id ? layout.gens?.[node_id] : null;
+    const asset = node_id ? layout.assets?.[node_id] : null;
+    if (node_id && !gen && !asset) {
+      return { ok: false, error: `画布上没有节点 ${node_id}`, fix: "用 get_workspace 拿准节点 id，或直接传 task_id" };
+    }
+    let task = task_id ? (State.tasks || []).find((item) => item.id === task_id) : null;
+    if (!task && gen) {
+      task = (State.tasks || []).find((item) => (gen.taskIds || []).includes(item.id))
+        || (State.tasks || []).find((item) => (item.images || []).includes(gen.result || ""));
+    }
+    if (!task) {
+      // 没有作品记录（外部素材）：只改画布上的显示名
+      if (gen) gen.alias = clean;
+      else if (asset) asset.alias = clean;
+      else return { ok: false, error: "找不到对应的作品，用 get_recent_works 查真实 task_id" };
+      canvas.save();
+      canvas.render();
+      return { ok: true, node_id, name: clean, target: "canvas", note: "只改了画布显示名（这张图没有作品记录）" };
+    }
+    const result = await API.renameMedia(task.id, "", clean);
+    task.name = result?.task_name ?? clean;
+    if (gen) gen.alias = clean;
+    if (asset) asset.alias = clean;
+    canvas.save();
+    canvas.render();
+    return {
+      ok: true, task_id: task.id, node_id: node_id || "", name: clean,
+      note: "卡片标题 / 画布 / 图库都换了；已经落盘的文件名不会改",
+    };
+  },
+
   async set_node_params({ node_id, params }) {
     const canvas = await this.ensureCanvas();
     const gen = canvas.layout().gens?.[node_id];
@@ -1088,7 +1165,7 @@ const AgentTools = {
     return { ok: true, node_id, params: clean };
   },
 
-  async submit_generation({ node_id }) {
+  async submit_generation({ node_id, name }) {
     const canvas = await this.ensureCanvas();
     let gen = canvas.layout().gens?.[node_id];
     if (!gen) {
@@ -1136,6 +1213,12 @@ const AgentTools = {
     const capNote = cap != null && media.length > cap
       ? `「${wf.name || wf.id}」一个任务最多 ${cap} 张参考图，已挂 ${media.length} 张，多出的会被忽略`
       : "";
+    const label = this.cleanName(name);
+    if (label) {
+      gen.alias = label;
+      canvas.save();
+      canvas.render();
+    }
     canvas.select(node_id);
     const isPrompt = gen.kind === "prompt";
     await window.CanvasComposer.generate(node_id);
