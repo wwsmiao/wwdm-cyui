@@ -887,19 +887,42 @@ const Agent = {
     const convo = this.contextMessages();
     const tools = this.toolsEnabled() ? AgentTools.declare() : undefined;
     const limit = this.roundLimit();
+    const batches = this.autoBatches();
     this._runFail = 0;
     let model = "";
+    let rounds = 0;
     // 只读工具重复调用没有意义（模型想二刷同一份细则时纯浪费轮次），第二次起直接告诉它别再读
     const readOnly = new Set(["list_skills", "read_skill", "read_skill_file"]);
     const seen = new Map();
     window.AgentTools?.resume?.();
-    for (let round = 0; round < limit; round += 1) {
+    for (let batch = 0; batch < batches; batch += 1) {
+      if (batch) {
+        // 上一批用满了：接着做，不要停下来等用户说继续
+        this.setPhase(`续跑第 ${batch + 1} 批 · 已跑 ${rounds} 轮`);
+        convo.push({
+          role: "user",
+          content: "[系统] 上一批工具调用轮次用满了，现在自动续跑。继续把剩下该做的做完"
+            + "（建节点 / 提交 / 等待出结果 / 合成），不要问我、不要重复已经完成的步骤，"
+            + "全部做完再一次性总结。",
+        });
+      }
+      for (let round = 0; round < limit; round += 1) {
+      rounds += 1;
       if (this.stopping) throw this.abortError();
-      this.setPhase(round ? `第 ${round + 1} 轮 · 模型思考中` : "模型思考中");
-      const res = await this.chatOnce(convo, tools);
+      this.setPhase(rounds > 1 ? `第 ${rounds} 轮 · 模型思考中` : "模型思考中");
+      let res;
+      try {
+        res = await this.chatOnce(convo, tools);
+      } catch (error) {
+        if (this.stopping || error?.aborted) throw this.abortError();
+        // 第一轮就没连上：直接把错误抛给用户看
+        if (!rounds) throw error;
+        // 做到一半模型接口断了：别整轮报废，把已完成的步骤列清楚
+        return { reply: this.partialSummary(error), model, interrupted: true };
+      }
       model = res.model || model;
       const calls = res.tool_calls || [];
-      if (!calls.length) return { reply: res.reply || "（没有内容）", model };
+      if (!calls.length) return { reply: res.reply || "（没有内容）", model, rounds };
       convo.push({ role: "assistant", content: res.reply || "", tool_calls: calls });
       for (const call of calls) {
         if (this.stopping) throw this.abortError();
@@ -930,17 +953,18 @@ const Agent = {
           content: JSON.stringify(result).slice(0, budget),
         });
       }
+      }
     }
-    // 用满轮次：带着已有材料收个尾，而不是甩一句「到上限了」把用户晾着
-    return { reply: await this.wrapUp(convo, limit), model, finished: true };
+    // 用满轮次（含自动续跑）：带着已有材料收个尾，而不是甩一句「到上限了」把用户晾着
+    return { reply: await this.wrapUp(convo, rounds), model, finished: true };
   },
 
   /* 单次模型往返：带看门狗（模型不回就自己断，别干等）+ 一次自动重试（网关抖一下就重连，
      不让整轮任务因为一次超时直接死掉）。 */
   async chatOnce(convo, tools) {
-    const LIMIT = 190000;   // 后端请求超时 180s，前端早点放手，避免白等
+    const LIMIT = 150000;   // 后端请求超时 180s，前端早点放手，避免白等；超时再试 2 次
     let lastError = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       if (this.stopping) throw this.abortError();
       const ctrl = new AbortController();
       this.chatAbort = ctrl;
@@ -964,7 +988,7 @@ const Agent = {
         lastError = new Error(readable);
         // 配置类错误（Key 无效 / 余额 / 模型名错）重试没意义，直接报
         const fatal = /返回 (401|402|403|404)/.test(raw);
-        if (attempt > 0 || fatal) throw lastError;
+        if (attempt === 2 || fatal) throw lastError;
         this.setPhase(`${readable}，自动重试 1 次`);
         await new Promise((resolve) => setTimeout(resolve, 1200));
       } finally {
@@ -983,6 +1007,28 @@ const Agent = {
   },
 
   /* 工具轮次用尽后的收尾：不再给工具，让模型把已完成的讲清楚 */
+  /* 模型接口中途断开时的兜底汇报：把已经做完的步骤读出来，别让用户对着一屏「卡住」 */
+  partialSummary(error) {
+    const rows = [...(this.body?.querySelectorAll(".agent-step") || [])]
+      .map((row) => (row.querySelector(".label")?.textContent || "").trim())
+      .filter((text) => text.startsWith("已完成") || text.startsWith("失败"))
+      .slice(-14);
+    const done = rows.filter((text) => text.startsWith("已完成"));
+    const failed = rows.filter((text) => text.startsWith("失败"));
+    const reason = String(error?.message || error || "未知原因");
+    const lines = [
+      `模型接口中途断了：${reason}`,
+      "",
+      done.length ? `已经完成的步骤（${done.length} 步，画布上的节点都在）：` : "还没做完任何一步。",
+      ...done.map((text) => `- ${text}`),
+    ];
+    if (failed.length) {
+      lines.push("", `其中 ${failed.length} 步失败：`, ...failed.map((text) => `- ${text}`));
+    }
+    lines.push("", "直接说「继续」我接着往下做，不用重新描述需求。");
+    return lines.join("\n");
+  },
+
   async wrapUp(convo, limit) {
     const nudge = `[系统提示] 本轮工具调用已达 ${limit} 次上限，无法再调工具。`
       + "请基于上面已经拿到的信息直接给出最终答复：先说已完成的部分和产出（文件/节点/参数），"
@@ -1002,8 +1048,15 @@ const Agent = {
   /* 工具轮次上限：设置里可改（4–40），默认 12 轮够读技能 + 查现场 + 落画布 */
   roundLimit() {
     const raw = Number(this.cfg?.max_rounds);
-    if (!Number.isFinite(raw)) return 12;
-    return Math.max(4, Math.min(40, Math.round(raw)));
+    if (!Number.isFinite(raw)) return 24;
+    return Math.max(4, Math.min(80, Math.round(raw)));
+  },
+
+  /* 每批轮次用完后自动续跑几批：长流程（做短剧/批量出图）不该在半路停住 */
+  autoBatches() {
+    const raw = Number(this.cfg?.auto_batches);
+    if (!Number.isFinite(raw)) return 2;
+    return Math.max(1, Math.min(4, Math.round(raw)));
   },
 
   parseArgs(raw) {
@@ -1757,7 +1810,8 @@ const Agent = {
     if (out) out.textContent = Number(cfg.temperature ?? 0.7).toFixed(1);
     $("#agentSystem").value = cfg.system_prompt || "";
     if ($("#agentProxy")) $("#agentProxy").value = cfg.proxy || "";
-    if ($("#agentMaxRounds")) $("#agentMaxRounds").value = cfg.max_rounds ?? 12;
+    if ($("#agentMaxRounds")) $("#agentMaxRounds").value = cfg.max_rounds ?? 24;
+    if ($("#agentAutoBatches")) $("#agentAutoBatches").value = cfg.auto_batches ?? 2;
     const enabled = $("#agentEnabled");
     if (enabled) enabled.value = cfg.enabled === false ? "0" : "1";
     const allowCanvas = $("#agentAllowCanvas");
@@ -1811,7 +1865,8 @@ const Agent = {
       temperature: Number($("#agentTemperature")?.value) || cfg.temperature || 0.7,
       system_prompt: $("#agentSystem") ? $("#agentSystem").value.trim() : (cfg.system_prompt || ""),
       proxy: $("#agentProxy") ? $("#agentProxy").value.trim() : (cfg.proxy || ""),
-      max_rounds: Number($("#agentMaxRounds")?.value) || cfg.max_rounds || 12,
+      max_rounds: Number($("#agentMaxRounds")?.value) || cfg.max_rounds || 24,
+      auto_batches: Math.max(1, Math.min(4, Number($("#agentAutoBatches")?.value) || cfg.auto_batches || 2)),
       enabled: $("#agentEnabled")?.value !== "0",
       allow_canvas: $("#agentAllowCanvas")?.value !== "0",
     };

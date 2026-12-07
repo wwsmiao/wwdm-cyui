@@ -1672,7 +1672,8 @@ const AgentTools = {
     }
     canvas.select(node_id);
     const isPrompt = gen.kind === "prompt";
-    await window.CanvasComposer.generate(node_id);
+    // silent：Agent 提交不弹对话框、不弹 toast；失败抛给我们转成工具结果
+    const run = () => window.CanvasComposer.generate(node_id, { silent: true });
     // 提交是异步的（要先把参考图传进 ComfyUI）：等它自己收尾，别在 loading 中途判断成失败
     const idle = async (limit = 4000) => {
       const started = Date.now();
@@ -1680,16 +1681,39 @@ const AgentTools = {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     };
-    await idle();
-    let after = canvas.layout().gens[node_id] || {};
     let retried = false;
+    try {
+      await run();
+      await idle();
+    } catch (error) {
+      const reason = String(error?.message || error);
+      return {
+        ok: false,
+        node_id,
+        status: (canvas.layout().gens[node_id] || {}).status || "error",
+        error: reason,
+        fix: /正在生成中|已有任务正在提交/.test(reason)
+          ? "先 wait_tasks 等这个节点出结果，再提交别的"
+          : "按报错补前置条件（挂图 / 补提示词 / 换可用工作流），不要重复提交",
+      };
+    }
+    let after = canvas.layout().gens[node_id] || {};
     // 极少数情况（刚切到画布、面板还没就绪）第一次会静默不提交：再试一次
     // 提示词节点不走任务队列（同步拿文本），没有 taskIds 是正常的，别重试
     if (!isPrompt && !(after.taskIds || []).length && after.status !== "error") {
       retried = true;
       await new Promise((resolve) => setTimeout(resolve, 250));
-      await window.CanvasComposer.generate(node_id);
-      await idle();
+      try {
+        await run();
+        await idle();
+      } catch (error) {
+        return {
+          ok: false, node_id, retried,
+          status: (canvas.layout().gens[node_id] || {}).status || "error",
+          error: String(error?.message || error),
+          fix: "按报错补前置条件后重试，不要连续空提交",
+        };
+      }
       after = canvas.layout().gens[node_id] || {};
     }
     // 提示词节点的产出是文本，不是任务

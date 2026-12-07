@@ -21,8 +21,10 @@ DEFAULT_AGENT = {
     "allow_canvas": True,
     # 外网代理：留空 = 直连（不读环境变量，避免代理端口失效后一路 10061）
     "proxy": "",
-    # 单轮对话里最多几次「模型要工具 → 本地执行 → 结果回传」；技能要读几份细则，6 次不够
-    "max_rounds": 12,
+    # 每批最多几次「模型要工具 → 本地执行 → 结果回传」；技能要读几份细则，12 次根本不够做完一部短剧
+    "max_rounds": 24,
+    # 每批用完后自动续跑几批（1 = 不续跑）：长流程不该在半路停住等用户说继续
+    "auto_batches": 2,
 }
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -96,6 +98,11 @@ DEFAULT_SYSTEM_PROMPT = (
     "别被名字骗了：真正叫 `qwen-image-2.1-文生图` 的 id 是 Turbo 版），改图/保一致用 `qwen-image-2.1-图片编辑`。"
     "画面里有商品本体或要复用已有道具场景时，必须走图片编辑并把参考图连进来，不许用文生图凭空画商品。\n"
     "- 需要用户定偏好（风格/画幅/时长/平台/数量/要不要某道工序）时，一律用 ask_user 给 3–6 个贴合情境的选项，最后自动带「其他（自己说）」；不要把选择题写成纯文字问句让用户手打，也不要在没确认关键偏好时硬开工。一次只问一个问题，先问影响面最大的那个。\n"
+    "- 提交生成不需要用户确认：直接 submit_generation，不要问「要不要开始生成」。提交是静默的，"
+    "失败会作为工具结果返回（error + fix），按 fix 换方案继续，不要重复空提交。\n"
+    "- 长流程（短剧 / 批量出图 / 多镜视频）不要在中途停下来汇报或等确认：按阶段一路做到目标产物，"
+    "工具报错就自己换路（换工作流、补上游、降参数、改名重试），只有必须用户拍板的事"
+    "（选风格、改剧本、删东西、装/删技能）才 ask_user。全部做完再一次性总结。\n"
     "- 失败如实说原因并给下一步建议，不要假装成功。"
 )
 
@@ -172,6 +179,7 @@ class Agent:
                 conf[key] = saved[key]
         conf["temperature"] = self._temperature(conf.get("temperature"))
         conf["max_rounds"] = self._rounds(conf.get("max_rounds"))
+        conf["auto_batches"] = self._batches(conf.get("auto_batches"))
         conf["enabled"] = bool(conf.get("enabled", True))
         conf["allow_canvas"] = bool(conf.get("allow_canvas", True))
         secret = str(conf.get("api_key") or "")
@@ -208,6 +216,8 @@ class Agent:
                 changes[key] = self._temperature(value)
             elif key == "max_rounds":
                 changes[key] = self._rounds(value)
+            elif key == "auto_batches":
+                changes[key] = self._batches(value)
             else:
                 changes[key] = str(value or "").strip()
         if changes.get("api_key") == "******":
@@ -389,12 +399,21 @@ class Agent:
 
     @staticmethod
     def _rounds(value) -> int:
-        """工具调用轮次上限：技能常常要读几份细则，下限 4、上限 40。"""
+        """每批工具调用轮次上限：技能常常要读几份细则，下限 4、上限 80。"""
         try:
             number = int(float(value))
         except (TypeError, ValueError):
             return DEFAULT_AGENT["max_rounds"]
-        return max(4, min(40, number))
+        return max(4, min(80, number))
+
+    @staticmethod
+    def _batches(value) -> int:
+        """自动续跑批数：下限 1（不续跑），上限 4。"""
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError):
+            return DEFAULT_AGENT["auto_batches"]
+        return max(1, min(4, number))
 
     @staticmethod
     def _clean(messages) -> list:

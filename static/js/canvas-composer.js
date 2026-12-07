@@ -643,20 +643,32 @@ const CanvasComposer = {
     window.Main?.refreshAll();
   },
 
-  async generate(genId) {
-    if (this._loading) return;
+  /* silent=true 时（Agent 提交）不弹任何对话框/提示：失败一律抛错，由调用方转成工具报错 */
+  async generate(genId, options = {}) {
+    const silent = options?.silent === true;
+    const say = (text, bad) => { if (!silent) toast(text, bad); };
+    const warn = (title, message) => {
+      if (silent) throw new Error(`${title}：${message}`);
+      return Dialog.warn({ title, message });
+    };
+    if (this._loading) {
+      if (silent) throw new Error("已有任务正在提交，等它收尾再提交这个节点");
+      return;
+    }
     const gen = Canvas.layout().gens?.[genId];
-    if (!gen) return;
+    if (!gen) {
+      if (silent) throw new Error(`找不到节点 ${genId}`);
+      return;
+    }
     if (["queued", "submitting", "running"].includes(gen.status)) {
+      if (silent) throw new Error(`节点正在生成中（${gen.status}），等它结束再提交`);
       return toast("这个节点正在生成，稍等一下", true);
     }
     const wf = State.workflows.find((item) => item.id === gen.workflow) || this.currentWorkflow();
-    if (!wf) return Dialog.warn({ title: "没有工作流", message: "请先在设置里接入对应类型的工作流。" });
+    if (!wf) return warn("没有工作流", "请先在设置里接入对应类型的工作流。");
     if (wf.available === false) {
-      return Dialog.warn({
-        title: "当前实例跑不了这个工作流",
-        message: `${wf.name || wf.id}：${wf.unavailable_reason || "缺少节点或模型"}。换回本机实例或换一个工作流再试。`,
-      });
+      return warn("当前实例跑不了这个工作流",
+        `${wf.name || wf.id}：${wf.unavailable_reason || "缺少节点或模型"}。换回本机实例或换一个工作流再试。`);
     }
 
     if (wf.scale && !Number(gen.params?.scale)) {
@@ -668,12 +680,12 @@ const CanvasComposer = {
     if (wf.supports_prompt === false) {
       // 纯放大类工作流没有提示词：只要参考图
       if (!Canvas.mediaRefsFor(genId).length) {
-        return Dialog.warn({ title: "缺少素材", message: "这个工作流需要一张图片，从素材节点拉一条线过来。" });
+        return warn("缺少素材", "这个工作流需要一张图片，从素材节点拉一条线过来。");
       }
     } else if (!prompt) {
-      return Dialog.warn({ title: "缺少提示词", message: "在下方输入想要生成的内容。" });
+      return warn("缺少提示词", "在下方输入想要生成的内容。");
     }
-    if (gen.kind === "prompt") return this.generatePrompt(gen, prompt);
+    if (gen.kind === "prompt") return this.generatePrompt(gen, prompt, { silent });
 
     // 局部重绘节点：只认当初上传的遮罩图（params.image），不吃上游素材，
     // 否则会拿原图当输入、整张图重画而不是只改遮罩区
@@ -706,22 +718,17 @@ const CanvasComposer = {
       return true;
     });
     if (dropped) {
-      toast(`这个工作流最多 ${limits.images ?? "∞"} 图 / ${limits.videos ?? "∞"} 视频 / ${limits.audios ?? "∞"} 音频，已忽略 ${dropped} 个`);
+      say(`这个工作流最多 ${limits.images ?? "∞"} 图 / ${limits.videos ?? "∞"} 视频 / ${limits.audios ?? "∞"} 音频，已忽略 ${dropped} 个`);
     }
     const hasImage = media.some((ref) => (ref.kind || "image") === "image");
     if (needsAudio && !media.some((ref) => (ref.kind || "image") === "audio")) {
-      return Dialog.warn({
-        title: "缺少参考音频",
-        message: "声音克隆需要一段参考音频：从音频素材节点拉一条线过来，或点「+」添加音频。",
-      });
+      return warn("缺少参考音频", "声音克隆需要一段参考音频：从音频素材节点拉一条线过来，或点「+」添加音频。");
     }
     if (wf.needs_image && !hasImage && !(isInpaint && gen.params?.image)) {
-      return Dialog.warn({
-        title: isInpaint ? "缺少遮罩图" : "缺少参考素材",
-        message: isInpaint
+      return warn(isInpaint ? "缺少遮罩图" : "缺少参考素材",
+        isInpaint
           ? "这个节点是局部重绘结果，没有可复用的遮罩图。右键节点选「局部重绘…」重新涂一次。"
-          : "这个工作流需要参考图，从素材节点拉一条线过来，或点「+」添加素材。",
-      });
+          : "这个工作流需要参考图，从素材节点拉一条线过来，或点「+」添加素材。");
     }
 
     this._loading = true;
@@ -776,7 +783,7 @@ const CanvasComposer = {
           name: gen.alias || "",
         });
         if (task?.id) taskIds.push(task.id);
-        if (task?.warnings?.length) toast(task.warnings[0], true);
+        if (task?.warnings?.length) say(task.warnings[0], true);
         // 提交途中被停止：不再继续下发，已发出的直接取消
         if (this._stopRequested) {
           for (const id of taskIds) API.cancelTask(id).catch(() => {});
@@ -796,7 +803,7 @@ const CanvasComposer = {
       Canvas.save();
       Canvas.render();
       this.renderStatus();
-      toast(taskIds.length > 1 ? `已提交 ${taskIds.length} 个任务` : "已提交，节点会实时显示进度");
+      say(taskIds.length > 1 ? `已提交 ${taskIds.length} 个任务` : "已提交，节点会实时显示进度");
       window.Main?.refreshAll();
     } catch (error) {
       if (gen.status === "cancelled" || this._stopRequested) return;   // 用户主动停止，不弹错误
@@ -805,6 +812,7 @@ const CanvasComposer = {
       Canvas.save();
       Canvas.render();
       this.renderStatus();
+      if (silent) throw error;
       Dialog.warn({ title: "生成失败", message: error.message });
     } finally {
       this._loading = false;
@@ -812,7 +820,7 @@ const CanvasComposer = {
     }
   },
 
-  async generatePrompt(gen, prompt) {
+  async generatePrompt(gen, prompt, options = {}) {
     this._loading = true;
     this._stopRequested = false;
     this._promptAbort = new AbortController();
@@ -841,7 +849,7 @@ const CanvasComposer = {
       Canvas.save();
       Canvas.render();
       this.renderStatus();
-      toast("提示词已生成");
+      if (options?.silent !== true) toast("提示词已生成");
     } catch (error) {
       if (gen.status === "cancelled" || this._stopRequested) return;
       gen.status = "error";
@@ -849,6 +857,7 @@ const CanvasComposer = {
       Canvas.save();
       Canvas.render();
       this.renderStatus();
+      if (options?.silent === true) throw error;
       Dialog.warn({ title: "提示词生成失败", message: error.message });
     } finally {
       this._loading = false;
