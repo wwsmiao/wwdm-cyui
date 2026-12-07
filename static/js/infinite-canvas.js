@@ -1,5 +1,9 @@
 /* 无限画布：平移 / 缩放 / 点阵背景 / 素材节点 / 端口连线 / 自动整理
    布局与连线按项目保存在 localStorage，不写后端。 */
+/* 画布缩放区间：10% – 1000%，再远就没有可读性了 */
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 10;
+
 const Canvas = {
   STORE: "wwdm-canvas-layouts",
   EDGE_ORIGIN: 200000,   // 连线 SVG 向四周扩出去，节点被拖到负坐标时连线也能点中
@@ -159,7 +163,7 @@ const Canvas = {
     this.camera = {
       x: Number(saved.x) || 44,
       y: Number(saved.y) || 34,
-      zoom: Math.max(.35, Math.min(2.2, Number(saved.zoom) || 1)),
+      zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(saved.zoom) || 1)),
     };
     State.zoom = this.camera.zoom;
     $("#zoomLabel").textContent = `${Math.round(this.camera.zoom * 100)}%`;
@@ -785,7 +789,7 @@ const Canvas = {
   },
 
   zoomAt(target, px, py) {
-    target = Math.max(.35, Math.min(2.2, Number(target) || 1));
+    target = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(target) || 1));
     const old = this.camera.zoom;
     if (Math.abs(target - old) < .001) return;
     this.camera.x = px - (px - this.camera.x) * (target / old);
@@ -815,7 +819,7 @@ const Canvas = {
       const width = Math.max(1, view.clientWidth - Math.min(120, view.clientWidth * .1));
       const occluded = window.CanvasComposer?.visible() ? 200 : 0;
       const height = Math.max(1, view.clientHeight - Math.min(100, view.clientHeight * .15) - occluded);
-      const zoom = Math.max(.35, Math.min(1.2, width / (maxX - minX), height / (maxY - minY)));
+      const zoom = Math.max(MIN_ZOOM, Math.min(1.2, width / (maxX - minX), height / (maxY - minY)));
       this.camera.zoom = zoom;
       this.camera.x = (view.clientWidth - (maxX - minX) * zoom) / 2 - minX * zoom;
       this.camera.y = (view.clientHeight - (maxY - minY) * zoom) / 2 - minY * zoom;
@@ -2446,9 +2450,10 @@ const Canvas = {
       }
       this.closeMenu();
       const rect = view.getBoundingClientRect();
+      // 不钳到 0：画布是无限的，原点左边 / 上方也能加节点
       this.openAddMenu(event.clientX, event.clientY, {
-        x: Math.max(0, (event.clientX - rect.left - this.camera.x) / this.camera.zoom),
-        y: Math.max(0, (event.clientY - rect.top - this.camera.y) / this.camera.zoom),
+        x: (event.clientX - rect.left - this.camera.x) / this.camera.zoom,
+        y: (event.clientY - rect.top - this.camera.y) / this.camera.zoom,
       });
     });
 

@@ -145,8 +145,19 @@ function initTopbar() {
     State.cardZoom = State.zoom;
     $("#zoomLabel").textContent = `${Math.round(State.zoom * 100)}%`;
   };
-  $("#zoomIn").addEventListener("click", () => { State.zoom = Math.min(2, State.zoom + .1); applyZoom(); });
-  $("#zoomOut").addEventListener("click", () => { State.zoom = Math.max(.5, State.zoom - .1); applyZoom(); });
+  // 画布：10%–1000%，按钮按倍数走（一成不变地 +10% 在 900% 时根本动不了）；卡片：50%–200%
+  const stepZoom = (dir) => {
+    if (State.viewMode === "canvas") {
+      const cur = window.Canvas?.camera?.zoom || State.zoom || 1;
+      const next = dir > 0 ? cur * 1.25 : cur / 1.25;
+      window.Canvas?.setZoom(next);
+      return;
+    }
+    State.zoom = Math.max(.5, Math.min(2, State.zoom + dir * .1));
+    applyZoom();
+  };
+  $("#zoomIn").addEventListener("click", () => stepZoom(1));
+  $("#zoomOut").addEventListener("click", () => stepZoom(-1));
 
   $("#filterBtn").addEventListener("click", () => Dialog.info({
     title: "筛选", message: "当前显示全部作品。",
