@@ -74,7 +74,11 @@ create_gen_node({
   image_url: "<作品地址 /api/output/...>",
   params: { video_ratio: "9:16", duration: 5 }
 })
+optimize_prompt({ function: "minimax", node_id: "<上面的视频节点>" })   // 用内置 minimax-h3提示词润色，结果写回节点
+submit_generation({ node_id })                                          // H3 视频提交时也会自动补润色
 ```
+minimax-h3 系（首帧 / 多参考 / 首尾帧 / 文生视频）**提交前一定要先 `optimize_prompt(function:"minimax")`**：
+它会带上节点挂的参考图，产出的提示词才是最终版；润色失败才用原提示词，并说明「这条没润色」。
 
 多参考就传数组，**顺序就是参考图 1、2、3…**：
 

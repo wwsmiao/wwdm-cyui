@@ -72,12 +72,14 @@ const AgentTools = {
         type: "function",
         function: {
           name: "create_prompt_node",
-          description: "在画布上创建一个纯提示词节点（可编辑的文本卡），返回节点 id。",
+          description: "在画布上创建一张文本卡（提示词 / 剧本 / 分镜 / 连续性设定都放这儿），返回节点 id。默认落在「文本」列，不重叠。",
           parameters: {
             type: "object",
             properties: {
-              text: { type: "string", description: "提示词内容" },
-              x: { type: "number", description: "画布坐标 x（可省略，默认视口中心）" },
+              text: { type: "string", description: "卡片正文" },
+              title: { type: "string", description: "卡片标题，例如「PRJ 配置」「分镜 镜03」「连续性 素娥」" },
+              name: { type: "string", description: "同 title（兼容写法）" },
+              x: { type: "number", description: "画布坐标 x（可省略，默认按类型列自动排）" },
               y: { type: "number", description: "画布坐标 y（可省略）" },
             },
             required: ["text"],
@@ -222,6 +224,35 @@ const AgentTools = {
       {
         type: "function",
         function: {
+          name: "optimize_prompt",
+          description: "用内置「提示词润色」功能改写提示词（不是自己另写一遍）。function=minimax 是「minimax-h3提示词润色」："
+            + "会把节点挂着的参考图/视频/音频一起喂给模型，产出 H3 图生视频能直接用的镜头提示词。"
+            + "给 node_id 时默认用该节点当前提示词 + 它挂的素材，润色结果写回该节点（apply=false 才不写回）。"
+            + "**给 minimax-h3 视频节点提交前必须先用它润色。**",
+          parameters: {
+            type: "object",
+            properties: {
+              function: {
+                type: "string",
+                enum: ["minimax", "polish", "edit"],
+                description: "minimax=minimax-h3提示词润色（视频，默认）；polish=通用润色；edit=图片编辑指令润色",
+              },
+              prompt: { type: "string", description: "要润色的提示词；省略则用 node_id 节点的当前提示词" },
+              node_id: { type: "string", description: "创作节点 id：取它的提示词与参考素材，并把结果写回它" },
+              template_id: { type: "string", description: "指定提示词模版 id（一般不用）" },
+              workflow: {
+                type: "string",
+                description: "用哪个提示词工作流（默认用设置里的）；GPU 正忙时可传 deepseek-api 走 API，几秒出结果",
+              },
+              apply: { type: "boolean", description: "是否把结果写回节点提示词，默认 true" },
+            },
+            required: [],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "rename_asset",
           description: "给已经生成好的作品改名：卡片标题、画布节点、图库都用这一个名字（已落盘的文件名不会变）。"
             + "做多镜素材时用它统一命名，之后一眼能看出哪张是哪一镜。",
@@ -255,12 +286,15 @@ const AgentTools = {
         type: "function",
         function: {
           name: "submit_generation",
-          description: "提交某个创作节点的生成任务。提交前请确认提示词非空、工作流匹配、需要参考图的已连线。可以顺手给个 name，成品的卡片名/文件名就用它。",
+          description: "提交某个创作节点的生成任务。提交前请确认提示词非空、工作流匹配、需要参考图的已连线。可以顺手给个 name，成品的卡片名/文件名就用它。"
+            + "minimax-h3 系视频节点会自动先用「minimax-h3提示词润色」润一遍再提交（已润过的不重复）；"
+            + "想跳过就传 skip_polish=true。",
           parameters: {
             type: "object",
             properties: {
               node_id: { type: "string" },
               name: { type: "string", description: "素材名（可选）：卡片标题 + 落盘文件名共用，例如「镜03 沈砚推门」" },
+              skip_polish: { type: "boolean", description: "true = 视频不做自动润色（用户明确不要润色时才用）" },
             },
             required: ["node_id"],
           },
@@ -328,8 +362,14 @@ const AgentTools = {
         type: "function",
         function: {
           name: "arrange_canvas",
-          description: "自动整理画布布局，让节点不重叠、从左到右按依赖排列。",
-          parameters: { type: "object", properties: {}, required: [] },
+          description: "整理画布布局。默认按类型分竖列（素材 / 文本 / 提示词 / 图片 / 视频），列内按创建顺序上下排，互不重叠；传 by= depth 则按连线依赖从左到右排。",
+          parameters: {
+            type: "object",
+            properties: {
+              by: { type: "string", enum: ["role", "depth"], description: "role=按类型分列（默认，推荐）；depth=按依赖分层" },
+            },
+            required: [],
+          },
         },
       },
       {
@@ -859,6 +899,34 @@ const AgentTools = {
      · /static/outputs/...  旧作品 → source=project
      · 裸文件名          当 ComfyUI input 里的文件
      kind 按扩展名判断：视频/音频不能当图片参考（首帧生视频会直接失败） */
+  /* ---------------- 节点落位：按角色分竖列，列内向下排，不堆在视口中心 ---------------- */
+  ROLE_COL: { asset: 0, text: 1, prompt: 2, image: 3, video: 4, final: 5 },
+  COL_W: 372,          // 节点宽 304 + 68 间隙
+  COL_X0: 40,
+  ROW_GAP: 40,
+
+  columnX(role) {
+    const col = this.ROLE_COL[role] ?? this.ROLE_COL.image;
+    return this.COL_X0 + col * this.COL_W;
+  },
+
+  roleOfGen(kind, workflowId) {
+    if (kind === "video") return "video";
+    if (kind === "prompt") return "prompt";     // H3 提示词这类 LLM 节点
+    if (kind === "audio") return "video";
+    return "image";
+  },
+
+  /* 该列最下方再往下 ROW_GAP 的位置；没有节点就从 40 开始 */
+  nextSlot(canvas, role) {
+    const x = this.columnX(role);
+    const nodes = (canvas?.nodes || []).filter((node) => Math.abs(node.x - x) < 170);
+    const bottom = nodes.length
+      ? Math.max(...nodes.map((node) => node.y + (node.h || 300)))
+      : 0;
+    return { x, y: nodes.length ? Math.round(bottom + this.ROW_GAP) : 40 };
+  },
+
   refOf(url) {
     const text = String(url || "").trim();
     if (!text) return null;
@@ -1069,14 +1137,30 @@ const AgentTools = {
     };
   },
 
-  async create_prompt_node({ text, x, y }) {
+  async create_prompt_node({ text, title, name, x, y }) {
     const canvas = await this.ensureCanvas();
     const options = { text: String(text || "") };
     if (Number.isFinite(Number(x)) && Number.isFinite(Number(y))) {
       options.x = Number(x); options.y = Number(y);
+    } else {
+      const slot = this.nextSlot(canvas, "text");
+      options.x = slot.x + 125;    // createTextNode 也把坐标当中心
+      options.y = slot.y + 70;
     }
     const id = canvas.createTextNode(options);
-    return { ok: true, node_id: id, type: "text", text: options.text.slice(0, 120) };
+    const label = this.cleanName(title || name);
+    if (id && label) {
+      const layout = canvas.layout();
+      if (layout.texts?.[id]) {
+        layout.texts[id].title = label;
+        this.persist(canvas);
+        canvas.render();
+      }
+    }
+    return {
+      ok: true, node_id: id, type: "text",
+      name: label || "", text: options.text.slice(0, 120),
+    };
   },
 
   async create_gen_node({ kind, workflow_id, prompt, params, from_node_id, from_node_ids, image_url, image_urls, name, x, y }) {
@@ -1141,6 +1225,11 @@ const AgentTools = {
     }
     if (Number.isFinite(Number(x)) && Number.isFinite(Number(y))) {
       options.x = Number(x); options.y = Number(y);
+    } else {
+      // 不落视口中心（多个节点会叠在一起）：按角色进列、列内排在下方
+      const slot = this.nextSlot(canvas, this.roleOfGen(nodeKind, data.workflow));
+      options.x = slot.x + 152;    // createGenNode 把坐标当节点中心
+      options.y = slot.y + 120;
     }
     // 参考图不硬塞进节点：先建节点，再把每张图摆成素材节点并连线上去
     const id = canvas.createGenNode(nodeKind, options);
@@ -1196,13 +1285,12 @@ const AgentTools = {
      规则：同一张图已经在画布上有节点（作品节点 / 素材节点）→ 只连线，不再复制。
      返回 { created, reused, linked, ids } */
   materializeRefs(canvas, nodeId, refs, options = {}) {
-    const target = canvas.byId(nodeId);
-    const baseX = (target?.x ?? 0) - 320;
-    const baseY = target?.y ?? 0;
+    const start = this.nextSlot(canvas, "asset");
+    let cursorY = start.y;
     const created = [];
     const reused = [];
     const ids = [];
-    refs.forEach((ref, index) => {
+    refs.forEach((ref) => {
       const existing = this.findExistingNode(canvas, ref, nodeId);
       if (existing) {
         reused.push(existing);
@@ -1216,9 +1304,10 @@ const AgentTools = {
         name: this.assetLabel(ref),
         origin: ref.origin || ref.name,
         url: ref.url || "",
-        x: baseX,
-        y: baseY + index * 248,
+        x: start.x,
+        y: cursorY,
       });
+      cursorY += 300;   // 素材卡片高约 260 + 40 间距
       if (!id) return;
       created.push(id);
       ids.push(id);
@@ -1494,12 +1583,12 @@ const AgentTools = {
         note: "画布上已经有这个素材的节点，复用它（没有重复建）",
       };
     }
-    const base = connect_to ? canvas.byId(connect_to) : null;
+    const slot = this.nextSlot(canvas, "asset");
     const id = canvas.addMediaAsset({
       ref, kind: ref.kind || "image", name: label,
       origin: ref.name, url: raw,
-      x: Number.isFinite(Number(x)) ? Number(x) : (base ? (base.x ?? 0) - 320 : 60),
-      y: Number.isFinite(Number(y)) ? Number(y) : (base ? (base.y ?? 0) : 60),
+      x: Number.isFinite(Number(x)) ? Number(x) : slot.x,
+      y: Number.isFinite(Number(y)) ? Number(y) : slot.y,
       taskId: ((State.tasks || []).find((task) => (task.images || []).includes(raw)) || {}).id || "",
     });
     if (!id) return { ok: false, error: "建素材节点失败（名字为空？）" };
@@ -1606,7 +1695,103 @@ const AgentTools = {
     return { ok: true, node_id, params: clean };
   },
 
-  async submit_generation({ node_id, name }) {
+  /* ---------------- 提示词润色：走内置的「提示词润色 / minimax-h3提示词润色」 ---------------- */
+  PROMPT_FUNCTIONS: { minimax: "minimax-h3提示词润色", polish: "提示词润色", edit: "图片编辑润色" },
+
+  async optimize_prompt({ function: fn, prompt, node_id, template_id, apply, workflow } = {}) {
+    const which = ["minimax", "polish", "edit"].includes(String(fn)) ? String(fn) : "minimax";
+    const canvas = await this.ensureCanvas();
+    const gen = node_id ? (canvas.layout().gens?.[node_id] || null) : null;
+    if (node_id && !gen) return { ok: false, error: `没有创作节点 ${node_id}` };
+    const before = String(prompt || "").trim() || String(gen?.prompt || "").trim();
+    if (!before) {
+      return { ok: false, error: "没有提示词可润色：传 prompt，或用 node_id 指向已经写好提示词的节点" };
+    }
+
+    // 节点挂着的素材：H3 的首帧 / 多参考润色要靠它们
+    let assets = gen
+      ? canvas.mediaRefsFor(node_id)
+        .filter((ref) => ref.name)
+        .map((ref) => ({ name: ref.name, source: ref.source || "input", kind: ref.kind || "image" }))
+      : [];
+
+    // LoadImage / LoadVideo 只认 input 里的文件：作品与 output 先导进去
+    const outside = assets.filter((item) => item.source !== "input");
+    if (outside.length) {
+      try {
+        const res = await API.importReferences(outside.map((item) => ({ source: item.source, name: item.name })));
+        const items = res?.items || [];
+        const renamed = new Map();
+        outside.forEach((item, index) => {
+          const hit = items[index];
+          if (hit?.name) renamed.set(`${item.source}:${item.name}`, hit.name);
+        });
+        assets = assets.map((item) => {
+          const hit = renamed.get(`${item.source}:${item.name}`);
+          return hit ? { ...item, name: hit, source: "input" } : item;
+        });
+      } catch (error) {
+        // 导不进去就剔掉这些素材，至少让文字润色照跑
+        assets = assets.filter((item) => item.source === "input");
+      }
+    }
+    assets = assets.filter((item) => item.source === "input");
+
+    let result;
+    try {
+      result = await API.runPrompt({
+        prompt: before,
+        function: which,
+        template_id: template_id || "",
+        workflow: String(workflow || ""),
+        assets: assets.map((item) => ({ name: item.name, kind: item.kind })),
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        function: which,
+        error: String(error?.message || error),
+        fix: "检查 设置 → 提示词参数（DeepSeek Key / 模版绑定 / 提示词工作流）是否可用",
+      };
+    }
+    const polished = String(result?.prompt || "").trim();
+    if (!polished) return { ok: false, function: which, error: "润色服务没有返回内容" };
+
+    let applied = false;
+    if (apply !== false && gen) {
+      const layout = canvas.layout();
+      layout.gens[node_id].prompt = polished;
+      // 记一笔指纹：submit_generation 靠它判断「已经润过」，不重复润、也不覆盖用户手改
+      layout.gens[node_id].prompt_polished = { at: Date.now(), text: polished, function: which };
+      this.persist(canvas);
+      canvas.render();
+      applied = true;
+    }
+    return {
+      ok: true,
+      function: which,
+      label: this.PROMPT_FUNCTIONS[which],
+      before: before.slice(0, 160),
+      prompt: polished,
+      chars: polished.length,
+      template: result?.template?.name || "",
+      workflow: result?.workflow || "",
+      assets: result?.assets || null,
+      applied,
+      node_id: node_id || undefined,
+      note: applied ? "已写回节点提示词，可以 submit_generation 了" : "没写回节点（没给 node_id 或 apply=false）",
+    };
+  },
+
+  /* H3 系视频工作流：提交前必须先润色 */
+  isH3VideoWorkflow(wf, gen) {
+    const kind = wf?.kind || gen?.kind || "";
+    if (kind !== "video") return false;
+    const id = String(gen?.workflow || wf?.id || "").toLowerCase();
+    return id.includes("h3") || id.includes("minimax");
+  },
+
+  async submit_generation({ node_id, name, skip_polish }) {
     const canvas = await this.ensureCanvas();
     let gen = canvas.layout().gens?.[node_id];
     if (!gen) {
@@ -1658,7 +1843,25 @@ const AgentTools = {
           : "用 attach_media 挂图，或 create_asset_node + connect_nodes 摆一个素材节点过来",
       };
     }
-    const prompt = (gen.prompt || "").trim() || canvas.upstreamPromptText(node_id);
+    let prompt = (gen.prompt || "").trim() || canvas.upstreamPromptText(node_id);
+    // H3 系视频：先用内置「minimax-h3提示词润色」跑一遍再提交（用户/Agent 已经润过的不重复）
+    let polished = false;
+    let polishNote = "";
+    if (!skip_polish && this.isH3VideoWorkflow(wf, gen) && gen.kind !== "prompt" && prompt.trim()
+        && gen.prompt_polished?.text !== prompt) {
+      try {
+        const res = await this.optimize_prompt({ function: "minimax", node_id, prompt, apply: true });
+        if (res?.ok) {
+          prompt = res.prompt;
+          polished = true;
+          polishNote = `已用「${res.label || this.PROMPT_FUNCTIONS.minimax}」润色（${res.chars} 字）`;
+        } else {
+          polishNote = `润色跳过：${res?.error || "未知原因"}，用原提示词提交`;
+        }
+      } catch (error) {
+        polishNote = `润色跳过：${String(error?.message || error)}，用原提示词提交`;
+      }
+    }
     // 工作流吃不了这么多图时要提前说清楚，别让模型以为全都传进去了
     const cap = wf?.limits?.images ?? null;
     const capNote = cap != null && media.length > cap
@@ -1692,6 +1895,8 @@ const AgentTools = {
         node_id,
         status: (canvas.layout().gens[node_id] || {}).status || "error",
         error: reason,
+        polished,
+        polish_note: polishNote || undefined,
         fix: /正在生成中|已有任务正在提交/.test(reason)
           ? "先 wait_tasks 等这个节点出结果，再提交别的"
           : "按报错补前置条件（挂图 / 补提示词 / 换可用工作流），不要重复提交",
@@ -1711,6 +1916,8 @@ const AgentTools = {
           ok: false, node_id, retried,
           status: (canvas.layout().gens[node_id] || {}).status || "error",
           error: String(error?.message || error),
+          polished,
+          polish_note: polishNote || undefined,
           fix: "按报错补前置条件后重试，不要连续空提交",
         };
       }
@@ -1725,6 +1932,8 @@ const AgentTools = {
       node_id,
       status: after.status,
       prompt_used: prompt.slice(0, 100),
+      polished,
+      polish_note: polishNote || undefined,
       tasks: (after.taskIds || []).length,
       task_ids: after.taskIds || [],
       // 提示词原文整段返回：模型要原样复制到视频节点，截断就等于交废片
@@ -1831,10 +2040,55 @@ const AgentTools = {
     };
   },
 
-  async arrange_canvas() {
+  async arrange_canvas({ by } = {}) {
     const canvas = await this.ensureCanvas();
-    canvas.tidy();
-    return { ok: true, nodes: (canvas.nodes || []).length };
+    if (String(by || "role") === "depth") {
+      canvas.tidy();
+      return { ok: true, mode: "depth", nodes: (canvas.nodes || []).length };
+    }
+    if (typeof canvas.tidyByRole === "function") {
+      const result = canvas.tidyByRole({ quiet: true }) || {};
+      return { ok: true, mode: "role", ...result };
+    }
+    const result = this.arrangeByRole(canvas);
+    return { ok: true, mode: "role", ...result };
+  },
+
+  /* 按节点类型分竖列：素材 → 文本 → 提示词 → 图片 → 视频，列内按原 y 顺序往下排 */
+  arrangeByRole(canvas) {
+    const layout = canvas.layout();
+    const nodes = [...(canvas.nodes || [])];
+    const roleOf = (node) => {
+      if (node.type === "text") return "text";
+      if (node.type === "asset") return "asset";
+      const gen = layout.gens?.[node.id];
+      return gen ? this.roleOfGen(gen.kind, gen.workflow) : "image";
+    };
+    const groups = new Map();
+    nodes.forEach((node) => {
+      const role = roleOf(node);
+      if (!groups.has(role)) groups.set(role, []);
+      groups.get(role).push(node);
+    });
+    const order = ["asset", "text", "prompt", "image", "video"];
+    const columns = {};
+    let moved = 0;
+    order.forEach((role) => {
+      const list = groups.get(role);
+      if (!list?.length) return;
+      const x = this.columnX(role);
+      list.sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0));
+      let y = 40;
+      list.forEach((node) => {
+        layout.nodes[node.id] = { x, y };
+        moved += 1;
+        y += (node.h || 300) + this.ROW_GAP;
+      });
+      columns[role] = { x, count: list.length };
+    });
+    this.persist(canvas);
+    canvas.render();
+    return { moved, columns, nodes: nodes.length };
   },
 
   /* 等一批任务跑完：模型不知道什么时候能接下一步，这个工具替它盯着 */
@@ -2115,3 +2369,5 @@ const AgentTools = {
     } catch { /* 面板没开就算了 */ }
   },
 };
+
+window.AgentTools = AgentTools;

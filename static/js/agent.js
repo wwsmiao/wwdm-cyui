@@ -625,7 +625,9 @@ const Agent = {
   /* 上传的图片：传进 ComfyUI input → 在画布上摆成素材节点，返回给模型看的节点清单 */
   async uploadImagesToCanvas(images) {
     const notes = [];
-    if (!window.AgentTools?.create_asset_node) return ["- 画布工具没加载，图片只传给了模型，没落到画布"];
+    // AgentTools 是顶格 const（不在 window 上），两种都试一下
+    const tools = window.AgentTools || (typeof AgentTools !== "undefined" ? AgentTools : null);
+    const canPlace = typeof tools?.create_asset_node === "function";
     for (const item of images) {
       const label = item.name || "上传图片";
       try {
@@ -635,14 +637,17 @@ const Agent = {
         if (!prepared?.name) throw new Error(res?.error || "服务器没返回文件名");
         const source = prepared.source || "input";
         const url = API.comfyFileUrl(source, prepared.name);
-        const node = await AgentTools.create_asset_node({
-          url, source, name: prepared.origin || label,
-        });
+        if (!canPlace) {
+          // 画布工具没就绪也要把图传上去：把地址交给模型，让它自己 create_asset_node
+          notes.push(`- 「${label}」已上传但没自动摆上画布，地址：${url}（用 create_asset_node 摆上去）`);
+          continue;
+        }
+        const node = await tools.create_asset_node({ url, source, name: prepared.origin || label });
         if (node?.ok && node.node_id) {
           notes.push(`- ${node.node_id}「${node.name || label}」${node.reused ? "（复用画布上已有的同图节点）" : ""}`);
           toast(`「${label}」已放到画布`);
         } else {
-          notes.push(`- 「${label}」上传了但没落到画布：${node?.error || "未知原因"}`);
+          notes.push(`- 「${label}」已上传但没落到画布：${node?.error || "未知原因"}，地址：${url}`);
           toast(`「${label}」没落到画布：${node?.error || "未知原因"}`, true);
         }
       } catch (error) {
@@ -1080,6 +1085,7 @@ const Agent = {
       list_skills: "查看技能库",
       read_skill: "查阅技能说明",
       read_skill_file: "查阅技能细则",
+      optimize_prompt: "润色提示词",
       install_skill: "安装技能",
       uninstall_skill: "卸载技能",
       enable_skill: "启停技能",
@@ -1150,6 +1156,10 @@ const Agent = {
     if (name === "compose_video") return Array.isArray(a.task_ids) ? `（${a.task_ids.length} 段）` : "";
     if (name === "ask_user") return a.question ? `（${cut(a.question, 18)}）` : "";
     if (name === "attach_media") return a.node_id ? `（${cut(a.node_id, 14)}）` : "";
+    if (name === "optimize_prompt") {
+      const which = { minimax: "minimax-h3提示词润色", polish: "提示词润色", edit: "图片编辑润色" }[a.function] || "minimax-h3提示词润色";
+      return `（${which}${a.node_id ? ` · ${cut(a.node_id, 12)}` : ""}）`;
+    }
     if (name === "install_skill") return a.source ? `（${cut(a.source, 30)}）` : "";
     if (name === "uninstall_skill") return a.skill_id ? `（${cut(a.skill_id, 24)}）` : "";
     if (name === "enable_skill") return a.skill_id ? `（${cut(a.skill_id, 24)}·${a.enabled === false ? "停用" : "启用"}）` : "";
@@ -1185,6 +1195,12 @@ const Agent = {
     if (name === "connect_nodes") return result.from_name ? `（${result.from_name} → ${result.to_name || ""}）` : "";
     if (name === "compose_video") return result.name ? `（${result.name}）` : "";
     if (name === "ask_user") return "（已展开选项）";
+    if (name === "optimize_prompt") {
+      if (!result?.ok) return "";
+      const bits = [result.chars ? `${result.chars} 字` : "", result.template || "",
+        result.applied ? "已写回节点" : ""].filter(Boolean);
+      return bits.length ? `（${bits.join(" · ")}）` : "";
+    }
     if (name === "install_skill") {
       const rows = Array.isArray(result.installed) ? result.installed : [];
       return rows.length ? `（${rows.length} 个：${rows.map((row) => row.id).join("、")}）` : "";

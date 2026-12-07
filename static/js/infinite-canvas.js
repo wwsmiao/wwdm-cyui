@@ -832,6 +832,59 @@ const Canvas = {
 
   /* 整理：按连线深度分层（从左到右读依赖），同层竖排。
      用节点**实际渲染宽高**算间距，保证任意两个节点之间至少 GAP 像素不重叠。 */
+  /* 按类型分竖列整理：素材 / 文本 / 提示词 / 图片 / 视频，列内按原顺序往下排。
+     比 tidy（按依赖分层）更适合「一堆素材 + 一堆镜」的生产型画布。 */
+  tidyByRole(options = {}) {
+    if (!this.nodes.length) {
+      if (!options.quiet) toast("画布里还没有节点", true);
+      return { moved: 0, nodes: 0 };
+    }
+    this.measureNodes();
+    const layout = this.layout();
+    if (!layout) return toast("还没有画布布局", true);
+    const COL_W = 372;
+    const X0 = 40;
+    const GAP = 40;
+    const roles = { asset: 0, text: 1, prompt: 2, image: 3, video: 4 };
+    const roleOf = (node) => {
+      if (node.type === "text") return "text";
+      if (node.type === "asset") return "asset";
+      const gen = layout.gens?.[node.id];
+      if (!gen) return "image";
+      if (gen.kind === "video" || gen.kind === "audio") return "video";
+      if (gen.kind === "prompt") return "prompt";
+      return "image";
+    };
+    this.record();
+    const groups = new Map();
+    this.nodes.forEach((node) => {
+      const role = roleOf(node);
+      if (!groups.has(role)) groups.set(role, []);
+      groups.get(role).push(node);
+    });
+    Object.entries(roles).forEach(([role, col]) => {
+      const list = groups.get(role);
+      if (!list?.length) return;
+      const x = X0 + col * COL_W;
+      list.sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0));
+      let y = 40;
+      list.forEach((node) => {
+        layout.nodes[node.id] = { x, y };
+        y += (node.h || 300) + GAP;
+      });
+    });
+    this.save();
+    this.render();
+    if (!options.quiet) {
+      this.fit();
+      const counts = [...groups.entries()].map(([role, list]) => `${role} ${list.length}`).join(" / ");
+      toast(`已按类型整理：${counts}`);
+    }
+    const columns = {};
+    groups.forEach((list, role) => { columns[role] = list.length; });
+    return { moved: this.nodes.length, nodes: this.nodes.length, columns };
+  },
+
   tidy() {
     if (!this.nodes.length) return toast("画布里还没有节点", true);
     this.measureNodes();

@@ -166,8 +166,10 @@ function initTopbar() {
     title: "搜索", message: "搜索功能将在后续版本开放。",
   }));
   $("#tidyBtn").addEventListener("click", () => {
-    if (State.viewMode === "canvas") window.Canvas?.tidy();
-    else Works.tidy();
+    if (State.viewMode === "canvas") {
+      if (window.Canvas?.tidyByRole) window.Canvas.tidyByRole();
+      else window.Canvas?.tidy();
+    } else Works.tidy();
   });
 }
 

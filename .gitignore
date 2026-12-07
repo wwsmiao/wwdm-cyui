@@ -33,3 +33,7 @@ settings.json
 .env
 .env.*
 **/secrets.json
+
+# 本地测试依赖（playwright-core 等），不入库
+node_modules/
+package-lock.json

@@ -219,8 +219,16 @@ includes:
 5. 道具资产与状态
 6. 上一镜的连续性信息 + 本镜模式 / 时长 / 比例
 
-做法：`create_gen_node({ kind:"prompt", workflow_id:"llm-qwen3vl-提示词", prompt:"<六件套摘要>", image_url:<该镜定妆或首帧> })`
-→ `submit_generation` → 拿结构化文本 → **原样**作为视频节点 prompt（不要自己再改写、不要删字段）。
+做法（两步，缺一不可）：
+
+1. **结构化**：`create_gen_node({ kind:"prompt", workflow_id:"llm-qwen3vl-提示词", prompt:"<六件套摘要>", image_url:<该镜定妆或首帧> })`
+   → `submit_generation` → 拿结构化文本，原样写进视频节点 prompt
+2. **润色**：`optimize_prompt({ function:"minimax", node_id:<视频节点> })`
+   —— 走内置「minimax-h3提示词润色」，把该节点挂的参考图一起送进模型重写，结果**自动写回该节点**，
+   它返回的 `prompt` 就是最终提交用的版本。不要自己另写一遍「优化版」。
+   （`submit_generation` 提交 H3 视频节点时也会自动补这一步，已润过的不重复；但别指望它兜底——先润再交。）
+
+结构化那份留在 `H3 镜NN` 节点当档案，润色版在视频节点上，两份都在，改稿有据可查。
 
 **两个版本都要留**：
 - 原始分镜提示词（阶段 5 那行，留在分镜节点里，供追溯、供改）
