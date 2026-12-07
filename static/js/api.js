@@ -18,6 +18,7 @@ const API = {
   runPrompt: (body, opts = {}) => request("/api/prompt/run", { method: "POST", body, ...opts }),
   interruptComfy: () => request("/api/comfy/interrupt", { method: "POST" }),
   comfyStatus: () => request("/api/comfy/status"),
+  about: () => request("/api/about"),
   promptTemplates: () => request("/api/prompt-templates"),
   savePromptTemplates: (templates, bindings) =>
     request("/api/prompt-templates", { method: "PUT", body: { templates, bindings } }),

@@ -41,6 +41,47 @@ def project_manifest():
     return jsonify(data)
 
 
+@bp.get("/about")
+def about_info():
+    """「关于和更新」页要用的本机路径：软件目录、ComfyUI 根目录、它的 Python。
+
+    更新指令里要把路径写死给 AI 助手用，所以这里尽量按本机实际存在的文件猜，
+    猜不到就给空字符串，前端会退回示例路径 + 「改成你的路径」占位。
+    """
+    from pathlib import Path
+
+    from config import BASE_DIR
+
+    settings = services()["settings_store"].read()
+    comfy_dir = str(settings.get("comfy_dir") or "").strip()
+    if not comfy_dir:
+        # 设置里没填就按实例自动探测（监听 8188 的进程工作目录），本机跑 ComfyUI 时基本都能拿到
+        try:
+            detected = services()["files"].root()
+            comfy_dir = str(detected) if detected else ""
+        except Exception:
+            comfy_dir = ""
+    comfy_python = ""
+    if comfy_dir:
+        base = Path(comfy_dir.rstrip("/\\"))
+        parent = base.parent
+        # 整合包的几种常见位置：包里自带 python312 / 官方便携版 python_embeded / 同级 python.exe
+        for candidate in (parent / "python312" / "python.exe",
+                          parent / "python.exe",
+                          base / "python_embeded" / "python.exe",
+                          parent / "python_embeded" / "python.exe"):
+            if candidate.is_file():
+                comfy_python = str(candidate)
+                break
+    return jsonify({
+        "app_dir": str(BASE_DIR),
+        "comfy_dir": comfy_dir,
+        "comfy_python": comfy_python,
+        "repo": "https://github.com/wwsmiao/wwdm-cyui",
+        "comfy_version": "推荐 > 0.44.0",
+    })
+
+
 @bp.get("/settings")
 def get_settings():
     settings = dict(services()["settings_store"].read())

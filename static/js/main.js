@@ -83,10 +83,22 @@ async function initSettings() {
     if (btn.dataset.section === "templates") PromptTemplates.load().catch(() => {});
     if (btn.dataset.section === "prompt") PromptParams.load().catch(() => {});
     if (btn.dataset.section === "skills") Skills.load(true).catch(() => {});
+    if (btn.dataset.section === "about") fillUpdatePrompts().catch(() => {});
   });
 
-  // 关于页：微信号 / QQ / 群号点一下就能复制
+  // 关于页：微信号 / QQ / 群号点一下就能复制；更新指令按框里的原文复制
   document.addEventListener("click", (event) => {
+    const boxBtn = event.target.closest("[data-copy-box]");
+    if (boxBtn) {
+      const box = document.getElementById(boxBtn.dataset.copyBox);
+      const text = (box?.value || "").trim();
+      if (!text) return toast("指令还是空的，等一下再复制", true);
+      navigator.clipboard?.writeText(text).then(
+        () => toast(`已复制「${boxBtn.closest(".update-box")?.querySelector(".update-head span")?.textContent || "指令"}」，去粘给 AI 助手吧`),
+        () => toast("复制失败，可以手动选中框里的文字", true),
+      );
+      return;
+    }
     const target = event.target.closest("[data-about-copy]");
     if (!target) return;
     const text = target.dataset.aboutCopy || "";
@@ -94,6 +106,57 @@ async function initSettings() {
       () => toast(`已复制：${text}`),
       () => toast("复制失败", true),
     );
+  });
+
+  /* 更新指令：路径按本机填好（/api/about），用户改过的就不再覆盖 */
+  const UPDATE_FALLBACK_APP = "G:////wwdm-cyui////wwdm-cyui【这里改成你的 CYUI 软件安装路径】";
+  const UPDATE_FALLBACK_COMFY = "G:////wwdm-cyui////ComfyUI【这里改成你的 ComfyUI 根目录】";
+  const UPDATE_FALLBACK_PY = "G:////wwdm-cyui////python312////python.exe【这里改成启动 ComfyUI 的 python 路径】";
+
+  const updateCodeText = (appDir) => `请为我更新这个仓库的代码 https://github.com/wwsmiao/wwdm-cyui 到我的软件，路径为：${appDir}
+
+要求：
+1. 动手前先备份 data 目录，并记下 workflows/ 与 skills/ 下我改过的文件；
+2. 只覆盖程序文件（app.py、api/、core/、static/、templates/、workflows/、skills/ 与依赖清单），
+   不要删除或覆盖 data/、static/outputs/、我的项目与作品；
+3. 依赖有变化就装（缺 Python 包时告诉我用哪个解释器）；
+4. 更新完重启软件，确认首页能打开、AI 对话能正常回话；
+5. 最后汇报：拉到的提交号、改了哪些文件、有没有冲突或需要我手动处理的。`;
+
+  const updateDepsText = (comfyDir, pyPath) => `根据这个 https://github.com/wwsmiao/wwdm-cyui 仓库，配置好该仓库所需要的所有模型、插件和依赖，我的 comfyui 根目录为：${comfyDir}，该 comfyui 使用的 python 路径为：${pyPath}
+
+要求：
+1. 先读仓库里的项目清单（core/manifest.py 生成的清单，或软件里「设置 → 项目清单」的内容），
+   按清单逐项核对 ComfyUI/custom_nodes 与 ComfyUI/models 下对应文件是否齐全；
+2. 缺的节点从清单里的仓库地址 clone 到 custom_nodes（装完记得装它自己的 requirements）；
+3. 缺的模型按清单里的下载地址放到对应 models 子目录，文件名与清单保持一致；
+4. Python 依赖用上面这个 python 执行 pip install，装完重启 ComfyUI；
+5. 全程不要删我已有的节点和模型；同名文件先备份再覆盖；
+6. 最后给我一份清单：缺了什么、补了什么、哪些必须我手动下载（要登录或网盘的）。`;
+
+  let updateInfo = null;
+  const fillUpdatePrompts = async (force = false) => {
+    const codeBox = $("#updateCodeText");
+    const depsBox = $("#updateDepsText");
+    if (!codeBox || !depsBox) return;
+    if (!updateInfo || force) {
+      try {
+        updateInfo = await API.about();
+      } catch {
+        updateInfo = {};
+      }
+    }
+    const appDir = (updateInfo?.app_dir || "").trim() || UPDATE_FALLBACK_APP;
+    const comfyDir = (updateInfo?.comfy_dir || "").trim() || UPDATE_FALLBACK_COMFY;
+    const pyPath = (updateInfo?.comfy_python || "").trim() || UPDATE_FALLBACK_PY;
+    // 用户改过（dataset.edited）就不再动，避免每次进设置把人家填的路径冲掉
+    if (force || !codeBox.dataset.edited) codeBox.value = updateCodeText(appDir);
+    if (force || !depsBox.dataset.edited) depsBox.value = updateDepsText(comfyDir, pyPath);
+  };
+  ["updateCodeText", "updateDepsText"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", (event) => {
+      event.target.dataset.edited = "1";
+    });
   });
 
   $("#settingsSave").addEventListener("click", async () => {

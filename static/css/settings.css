@@ -276,3 +276,28 @@
 .skill-child-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .skill-child-actions .soft-btn { height: 22px; padding: 0 7px; font-size: 10.5px; }
 .skill-child-actions .switch { transform: scale(.85); transform-origin: right center; }
+
+/* ---------- 关于和更新：更新指令框 ---------- */
+.update-box {
+  margin: 9px 0 0; border: 1px solid var(--line); border-radius: 9px;
+  overflow: hidden; background: #262a2b;
+}
+.update-head {
+  height: 38px; padding: 0 8px 0 12px; display: flex; align-items: center;
+  justify-content: space-between; gap: 10px; background: #2b2e2f;
+  border-bottom: 1px solid var(--line-soft); font-size: 11.5px; color: #dfe2dd;
+}
+.update-head .update-copy { height: 26px; padding: 0 12px; font-size: 11px; }
+.update-desc {
+  margin: 0; padding: 8px 12px 0; font-size: 11px; line-height: 1.7; color: var(--muted-2);
+}
+.update-text {
+  display: block; width: 100%; margin-top: 8px; padding: 10px 12px;
+  border: 0; border-top: 1px solid var(--line-soft); background: #222627;
+  color: #cfd6c4; font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px; line-height: 1.7; resize: vertical; outline: none;
+  min-height: 132px; max-height: 320px;
+}
+.update-text:focus { background: #1f2324; color: #eef3e6; }
+.update-text::-webkit-scrollbar { width: 6px; }
+.update-text::-webkit-scrollbar-thumb { background: #3a3f3b; border-radius: 3px; }

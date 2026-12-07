@@ -13,7 +13,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/composer.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/infinite-canvas.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/monitor.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css', v='20261207f') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/picker.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/library.css') }}">
@@ -625,7 +625,7 @@
           <button data-section="agent"><svg class="tiny"><use href="#i-sparkle"/></svg> AI Agent</button>
           <button data-section="skills"><svg class="tiny"><use href="#i-folder"/></svg> 技能</button>
           <button data-section="manifest"><svg class="tiny"><use href="#i-folder"/></svg> 项目清单</button>
-          <button data-section="about"><svg class="tiny"><use href="#i-check"/></svg> 关于</button>
+          <button data-section="about"><svg class="tiny"><use href="#i-check"/></svg> 关于和更新</button>
         </nav>
         <div class="settings-content">
           <section class="settings-panel" data-panel="comfy">
@@ -749,8 +749,32 @@
             </div>
           </section>
           <section class="settings-panel" data-panel="about" hidden>
-            <h3>关于创作台</h3>
+            <h3>关于和更新</h3>
             <p class="setting-desc">本地 ComfyUI 创作台：工作流、作品与素材都存在本机，连接本地或远程 ComfyUI 均可。</p>
+
+            <div class="about-title">更新</div>
+            <p class="about-note">把下面两段指令复制给 WorkBuddy、豆包电脑版这类能操作电脑的 AI 助手，它会自己读仓库、比对文件、装插件和模型。
+              指令里的路径已按本机填好；换电脑或装到别的盘，直接在框里改再复制。</p>
+
+            <div class="update-box">
+              <div class="update-head">
+                <span>更新软件本体</span>
+                <button class="soft-btn update-copy" type="button" data-copy-box="updateCodeText">复制指令</button>
+              </div>
+              <p class="update-desc">只覆盖程序文件（app.py、api/、core/、static/、templates/、workflows/、skills/），不动 data/、作品与设置。</p>
+              <textarea id="updateCodeText" class="update-text" rows="8" spellcheck="false"></textarea>
+            </div>
+
+            <div class="update-box">
+              <div class="update-head">
+                <span>配置插件 / 模型 / 依赖</span>
+                <button class="soft-btn update-copy" type="button" data-copy-box="updateDepsText">复制指令</button>
+              </div>
+              <p class="update-desc">按仓库的项目清单核对 ComfyUI 的自定义节点、模型与 Python 依赖，缺什么补什么，不删已有的。</p>
+              <textarea id="updateDepsText" class="update-text" rows="10" spellcheck="false"></textarea>
+            </div>
+
+            <p class="about-note">更新完想看改了什么：<a class="about-link" href="https://github.com/wwsmiao/wwdm-cyui/commits/main" target="_blank" rel="noopener noreferrer">github.com/wwsmiao/wwdm-cyui/commits/main →</a></p>
 
             <div class="about-title">版本</div>
             <div class="about-list">
@@ -1045,7 +1069,7 @@
 </script>
 <script src="{{ url_for('static', filename='js/util.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dialog.js') }}"></script>
-<script src="{{ url_for('static', filename='js/api.js') }}"></script>
+<script src="{{ url_for('static', filename='js/api.js', v='20261207f') }}"></script>
 <script src="{{ url_for('static', filename='js/state.js') }}"></script>
 <script src="{{ url_for('static', filename='js/projects.js') }}"></script>
 <script src="{{ url_for('static', filename='js/composer.js') }}"></script>
@@ -1067,6 +1091,6 @@
 <script src="{{ url_for('static', filename='js/agent-tools.js', v='20261207e') }}"></script>
 <script src="{{ url_for('static', filename='js/agent.js', v='20261207e') }}"></script>
 <script src="{{ url_for('static', filename='js/skills.js', v='20261207a') }}"></script>
-<script src="{{ url_for('static', filename='js/main.js', v='20261207c') }}"></script>
+<script src="{{ url_for('static', filename='js/main.js', v='20261207g') }}"></script>
 </body>
 </html>
