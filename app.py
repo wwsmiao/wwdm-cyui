@@ -48,7 +48,10 @@ if __name__ == "__main__":
     from werkzeug.serving import make_server
 
     # 用 make_server 而不是 app.run：不打印 "Serving Flask app / Running on ..." 启动横幅
-    server = make_server("127.0.0.1", 7860, app, threaded=True)
+    # 端口可用环境变量 PORT 覆盖（同一台机器跑多份实例时用）
+    import os
+    port = int(os.environ.get("PORT") or 7860)
+    server = make_server("127.0.0.1", port, app, threaded=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

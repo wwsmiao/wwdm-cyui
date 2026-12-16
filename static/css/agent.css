@@ -194,7 +194,7 @@
 @keyframes agentCaret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 
 /* ---------- 底部输入区 ---------- */
-.agent-foot { flex: none; padding: 10px 14px 14px; border-top: 1px solid var(--line-soft); }
+.agent-foot { flex: none; padding: 10px 14px 14px; border-top: 1px solid var(--line-soft); position: relative; }
 .agent-input {
   border: 1px solid #3a3f3b; border-radius: 12px; background: #242827;
   padding: 10px 10px 8px 12px; transition: .16s;
@@ -377,6 +377,68 @@
 
 /* 输入框录音时边框呼吸感 */
 .agent-input.listening { border-color: rgba(214, 245, 58, .55); }
+
+/* ---------- 技能选择器（点 Skills 弹出） ---------- */
+.agent-tool.agent-skill-btn.active { background: rgba(255, 255, 255, .06); color: var(--text); }
+.agent-tool.agent-skill-btn.picked {
+  color: var(--accent); border-color: var(--accent-dim); background: var(--accent-soft);
+}
+.agent-skill-pick {
+  position: absolute; left: 12px; right: 12px; bottom: calc(100% - 2px); z-index: 14;
+  max-height: min(58vh, 420px); display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, .45); overflow: hidden;
+}
+.agent-skill-pick[hidden] { display: none; }
+.agent-skill-pick-bar {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, .06); font-size: 12px; color: var(--text);
+}
+.agent-skill-pick-bar .spacer { flex: 1 1 auto; }
+.agent-skill-pick-count { color: var(--muted-2); font-size: 10.5px; }
+.agent-skill-pick-list { overflow-y: auto; padding: 6px; }
+.agent-skill-pick-empty {
+  padding: 16px 10px; font-size: 11.5px; line-height: 1.75; color: var(--muted-2);
+}
+.agent-skill-opt {
+  display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+  border-radius: 9px; cursor: pointer;
+}
+.agent-skill-opt:hover { background: rgba(255, 255, 255, .05); }
+.agent-skill-opt.on { background: var(--accent-soft); }
+.agent-skill-opt.child { margin-left: 18px; padding: 5px 9px; }
+.agent-skill-opt-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.agent-skill-opt-main b {
+  font-size: 12px; font-weight: 600; color: var(--text);
+  display: flex; align-items: baseline; gap: 5px; min-width: 0;
+}
+.agent-skill-opt-main b em { font-style: normal; font-size: 10px; color: var(--muted-2); }
+.agent-skill-opt-main span {
+  font-size: 10.5px; color: var(--muted-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-skill-opt-kit {
+  flex: none; font-style: normal; font-size: 9.5px; padding: 0 5px; border-radius: 999px;
+  color: var(--accent); border: 1px solid var(--accent-dim); background: var(--accent-soft);
+}
+.agent-skill-opt svg.tiny { width: 11px; height: 11px; flex: none; opacity: 0; color: var(--accent); }
+.agent-skill-opt.on > svg.tiny { opacity: .95; }
+
+/* 输入框上方的「本次用某技能」标记 */
+.agent-skill-active { margin-bottom: 6px; }
+.agent-skill-active[hidden] { display: none; }
+.agent-skill-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px;
+  padding: 0 5px 0 8px; border-radius: 999px; font-size: 11px;
+  color: var(--accent); border: 1px solid var(--accent-dim); background: var(--accent-soft);
+}
+.agent-skill-chip svg.tiny { width: 11px; height: 11px; }
+.agent-skill-chip b { font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-chip button {
+  display: flex; align-items: center; justify-content: center; width: 14px; height: 14px;
+  border-radius: 50%; background: rgba(0, 0, 0, .25); color: inherit;
+}
+.agent-skill-chip button svg { width: 8px; height: 8px; }
 
 /* ---------- 历史对话面板 ---------- */
 .agent-history {

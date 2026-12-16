@@ -1,4 +1,6 @@
-/* 设置里的工作流参数：图片 / 视频各自一栏，每个工作流独立折叠编辑 */
+/* 设置里的工作流参数：图片 / 视频 / 音频各自一栏，每个工作流独立折叠编辑。
+   分类统一走 wf-family.js（同一套表，创作区的工作流下拉也用），这里只用它的结果。 */
+
 const WorkflowParams = {
   data: {},
   openIds: new Set(),
@@ -34,7 +36,9 @@ const WorkflowParams = {
         this.data[workflow.id] = {
           ...merged,
           _options: info.options || {},
+          _id: workflow.id,
           _name: workflow.name,
+          _model: workflow.model || "",
           _kind: workflow.kind || "image",
           _available: info.available !== false,
           _reason: info.unavailable_reason || "",
@@ -48,7 +52,7 @@ const WorkflowParams = {
           _saved: { ...(info.saved || {}) },
         };
       } catch {
-        this.data[workflow.id] = { _options: {}, _name: workflow.name, _kind: workflow.kind || "image", _paramKeys: [] };
+        this.data[workflow.id] = { _options: {}, _id: workflow.id, _name: workflow.name, _model: workflow.model || "", _kind: workflow.kind || "image", _paramKeys: [] };
       }
     }
     if (!this.openIds.size && workflows.length) this.openIds.add(workflows[0].id);
@@ -220,6 +224,59 @@ const WorkflowParams = {
     ].join("");
   },
 
+  /* 分类看 wf-family.js 的表；这里补上 kind，好让同一套表认对型号 */
+  familyOf(values, kind = "image") {
+    return WFFamily.familyOf({
+      id: values._id || "",
+      name: values._name || "",
+      model: values._model || "",
+      kind,
+    });
+  },
+
+  accordionItem(id, values, kind) {
+    const options = values._options || {};
+    const open = this.openIds.has(id);
+    // 只有放大倍数的工作流：设置里不展示种子/cfg/LoRA 等无效字段
+    const fields = (values._fields || []).length
+      ? this.genericFields(values, options)
+      : values._scale
+        ? `<p class="wf-note">该工作流只有「放大倍数」（${values._scale.min ?? 1} – ${values._scale.max ?? 10}，步长 ${values._scale.step ?? 0.1}）可调，在创作区拖动滑块即可。</p>`
+        : kind === "video"
+          ? this.videoFields(values, options)
+          : kind === "audio"
+            ? this.audioFields(values, options)
+            : this.imageFields(values, options);
+    // 换机器后的两条提示：能自动对上的说清对应关系，对不上的给出缺哪个模型
+    const swapped = Object.entries(values._swapped || {});
+    const notes = [
+      values._available === false
+        ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}。换回本机实例后这里会自动恢复；也可以到「ComfyUI 连接」里换实例。</p>`
+        : "",
+      swapped.length
+        ? `<p class="wf-note">已按本机同名模型自动对应：${
+          swapped.map(([key, item]) => `${escapeHtml(key)} → ${escapeHtml(item.to)}`).join("；")
+        }（点「保存」后写回设置）。</p>`
+        : "",
+      (values._modelWarnings || []).length
+        ? `<p class="wf-note wf-off-note">${escapeHtml(values._modelWarnings[0])}。在下面把这一项换成本机有的模型即可。</p>`
+        : "",
+    ].join("");
+    return `
+      <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}" data-kind="${kind}">
+        <button class="wf-accordion-head" type="button">
+          <svg class="tiny"><use href="#i-settings"/></svg>
+          <span>${escapeHtml(values._name || id)}</span>
+          ${values._available === false
+            ? `<em class="wf-off-badge" title="${escapeHtml(values._reason || "当前实例缺少节点或模型")}">当前实例不可用</em>`
+            : ""}
+          <svg class="tiny"><use href="#i-chevron"/></svg>
+        </button>
+        ${notes}
+        <div class="wf-accordion-body ${open ? "" : "hidden"}">${fields}</div>
+      </div>`;
+  },
+
   renderInto(box, kind) {
     if (!box) return;
     const entries = Object.entries(this.data).filter(([, values]) => (values._kind || "image") === kind);
@@ -228,48 +285,21 @@ const WorkflowParams = {
       box.innerHTML = `<div class="wf-empty">暂无${label}工作流</div>`;
       return;
     }
-    box.innerHTML = entries.map(([id, values]) => {
-      const options = values._options || {};
-      const open = this.openIds.has(id);
-      // 只有放大倍数的工作流：设置里不展示种子/cfg/LoRA 等无效字段
-      const fields = (values._fields || []).length
-        ? this.genericFields(values, options)
-        : values._scale
-          ? `<p class="wf-note">该工作流只有「放大倍数」（${values._scale.min ?? 1} – ${values._scale.max ?? 10}，步长 ${values._scale.step ?? 0.1}）可调，在创作区拖动滑块即可。</p>`
-          : kind === "video"
-            ? this.videoFields(values, options)
-            : kind === "audio"
-              ? this.audioFields(values, options)
-              : this.imageFields(values, options);
-      // 换机器后的两条提示：能自动对上的说清对应关系，对不上的给出缺哪个模型
-      const swapped = Object.entries(values._swapped || {});
-      const notes = [
-        values._available === false
-          ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}。换回本机实例后这里会自动恢复；也可以到「ComfyUI 连接」里换实例。</p>`
-          : "",
-        swapped.length
-          ? `<p class="wf-note">已按本机同名模型自动对应：${
-            swapped.map(([key, item]) => `${escapeHtml(key)} → ${escapeHtml(item.to)}`).join("；")
-          }（点「保存」后写回设置）。</p>`
-          : "",
-        (values._modelWarnings || []).length
-          ? `<p class="wf-note wf-off-note">${escapeHtml(values._modelWarnings[0])}。在下面把这一项换成本机有的模型即可。</p>`
-          : "",
-      ].join("");
-      return `
-        <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}" data-kind="${kind}">
-          <button class="wf-accordion-head" type="button">
-            <svg class="tiny"><use href="#i-settings"/></svg>
-            <span>${escapeHtml(values._name || id)}</span>
-            ${values._available === false
-              ? `<em class="wf-off-badge" title="${escapeHtml(values._reason || "当前实例缺少节点或模型")}">当前实例不可用</em>`
-              : ""}
-            <svg class="tiny"><use href="#i-chevron"/></svg>
-          </button>
-          ${notes}
-          <div class="wf-accordion-body ${open ? "" : "hidden"}">${fields}</div>
-        </div>`;
-    }).join("");
+    const rows = entries.map(([id, values]) => ({ values, html: this.accordionItem(id, values, kind) }));
+    // 图片 / 视频 / 音频都按模型系列分组：同一套模型的参数排在一起，标题写清是哪套
+    const groups = new Map();
+    rows.forEach((row) => {
+      const family = this.familyOf(row.values, kind);
+      if (!groups.has(family.key)) groups.set(family.key, { ...family, items: [] });
+      groups.get(family.key).items.push(row.html);
+    });
+    box.innerHTML = [...groups.values()]
+      .sort((a, b) => a.order - b.order)
+      .map((group) => `
+        <div class="wf-group">
+          <div class="wf-group-head"><span>${escapeHtml(group.label)}</span><em>${group.items.length}</em></div>
+          <div class="wf-group-body">${group.items.join("")}</div>
+        </div>`).join("");
 
     $$(".wf-accordion-head", box).forEach((head) => {
       head.addEventListener("click", () => {

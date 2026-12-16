@@ -55,6 +55,7 @@ const Skills = {
       const files = (item.files || []).length;
       const refs = (item.references || []).length;
       const scripts = (item.scripts || []).length;
+      const children = item.children || [];
       return `
         <div class="skill-item ${enabled ? "" : "off"}" data-id="${escapeHtml(item.id)}">
           <div class="skill-head">
@@ -66,9 +67,14 @@ const Skills = {
                     role="switch" aria-checked="${enabled}"><span></span></button>
           </div>
           <p class="skill-desc">${escapeHtml(item.summary || "（没有描述）")}</p>
-          ${(item.children || []).length ? `
-            <div class="skill-children">
-              ${(item.children || []).map((childId) => {
+          <div class="skill-meta">
+            <span>${files} 文件</span><span>细则 ${refs}</span><span>脚本 ${scripts}</span>
+            ${children.length ? `<span class="skill-kit">套件 · ${children.length} 环节</span>` : ""}
+          </div>
+          ${children.length ? `
+            <details class="skill-children">
+              <summary>展开 ${children.length} 个环节</summary>
+              ${children.map((childId) => {
                 const child = this.data.find((row) => row.id === childId) || { id: childId };
                 const childOn = child.enabled !== false;
                 return `
@@ -84,13 +90,10 @@ const Skills = {
                     </div>
                   </div>`;
               }).join("")}
-            </div>` : ""}
+            </details>` : ""}
           <div class="skill-foot">
-            <span>${files} 个文件 · 细则 ${refs} · 脚本 ${scripts}</span>
-            <div>
-              <button type="button" class="soft-btn" data-skill-view="${escapeHtml(item.id)}">查看说明</button>
-              <button type="button" class="soft-btn danger" data-skill-del="${escapeHtml(item.id)}">删除</button>
-            </div>
+            <button type="button" class="soft-btn" data-skill-view="${escapeHtml(item.id)}">查看说明</button>
+            <button type="button" class="soft-btn danger" data-skill-del="${escapeHtml(item.id)}">删除</button>
           </div>
         </div>`;
     }).join("");

@@ -249,7 +249,9 @@ const CanvasComposer = {
       const cols = Number(state.params?.grid_cols) || Number(wf.grid.cols) || 1;
       label = `网格 ${rows}×${cols} · ${this.refs().length} 张`;
     } else if (wf?.scale) {
-      label = `放大 ×${Number(state.params?.scale || wf.scale.default || 2).toFixed(1)}`;
+      const factor = Number(state.params?.scale || wf.scale.default || 2).toFixed(1);
+      const preview = Number(state.params?.preview_seconds || 0) || 0;
+      label = preview > 0 ? `放大 ×${factor} · 前 ${preview} 秒` : `放大 ×${factor}`;
     } else if (state.kind === "prompt") {
       const fn = state.function || this.guessFunction(this.refs());
       label = `功能 · ${this.functionLabel(fn)}`;
@@ -371,13 +373,19 @@ const CanvasComposer = {
       box.innerHTML = `<div class="wf-empty">当前类型还没有工作流</div>`;
       return;
     }
-    box.innerHTML = list.map((wf) => `
+    const item = (wf) => `
       <button class="workflow-item ${wf.id === current?.id ? "active" : ""}" data-cv-wf="${escapeHtml(wf.id)}">
         <span class="wf-icon">${icon(this.kindOf(wf) === "video" ? "video" : this.kindOf(wf) === "prompt" ? "text" : "image")}</span>
         <span><span class="wf-name">${escapeHtml(wf.name)}</span>
           <span class="wf-desc" style="display:block">${escapeHtml(wf.description || "")} · ${wf.node_count || 0} 节点</span></span>
         <span class="wf-check">${icon("check")}</span>
-      </button>`).join("");
+      </button>`;
+    // 与设置页 / 创作区共用一套分类（wf-family.js），画布节点选工作流也按模型系列排
+    box.innerHTML = WFFamily.groups(list).map((group) => `
+      <div class="workflow-group">
+        <div class="workflow-group-head"><span>${escapeHtml(group.label)}</span><em>${group.items.length}</em></div>
+        <div class="workflow-group-body">${group.items.map(item).join("")}</div>
+      </div>`).join("");
   },
 
   renderParamsBody() {
@@ -459,6 +467,46 @@ const CanvasComposer = {
         <div class="field disabled"><label>生成张数</label><div class="choice-row">
           ${Composer.batches.map((value) => `<button class="choice" disabled>${value} 张</button>`).join("")}
         </div></div>`;
+      this.syncRangeFills();
+      return;
+    }
+    if (state.kind === "video" && scale) {
+      // 视频放大这类纯放大工作流：只开放放大倍数 + 试跑秒数（0 = 整段，N = 从 0 秒起放大前 N 秒），
+      // 视频比例 / 质量 / 时长对它们无效，统一灰掉不可选
+      const factor = Number(p.scale || scale.default || 2);
+      const preview = Math.max(0, Number(p.preview_seconds || 0) || 0);
+      box.innerHTML = `
+        <div class="field">
+          <label>放大倍数 <small>${scale.min ?? 1} – ${scale.max ?? 4} 倍</small></label>
+          <div class="range-row">
+            <input id="cvScaleRange" type="range" min="${scale.min ?? 1}" max="${scale.max ?? 4}"
+                   step="${scale.step ?? 0.25}" value="${factor}">
+            <output>${factor.toFixed(1)}×</output>
+          </div>
+        </div>
+        <div class="field">
+          <label>试跑秒数 <small>0 = 放大整段；N = 从 0 秒起只放大前 N 秒</small></label>
+          <div class="range-row">
+            <input id="cvPreviewRange" type="range" min="0" max="${Math.max(30, preview)}" step="1" value="${preview}">
+            <output>${preview > 0 ? `${preview} 秒` : "整段"}</output>
+          </div>
+        </div>
+        <div class="field disabled"><label>视频比例</label><div class="choice-row">
+          ${Composer.videoRatios.map((ratio) => `<button class="choice" disabled>${ratio}</button>`).join("")}
+        </div></div>
+        <div class="field disabled"><label>视频质量 <small>百万像素 0.2 – 2.0</small></label>
+          <div class="range-row">
+            <input type="range" min="0.2" max="2" step="0.1" value="1" disabled>
+            <output>1.0</output>
+          </div>
+        </div>
+        <div class="field disabled"><label>视频时长 <small>1 – 15 秒</small></label>
+          <div class="range-row">
+            <input type="range" min="1" max="15" step="1" value="3" disabled>
+            <output>3 秒</output>
+          </div>
+        </div>
+        <p class="hint">纯放大工作流：只需要输入视频 + 放大倍数；试跑秒数 0 = 整段，填 N 只放大前 N 秒。</p>`;
       this.syncRangeFills();
       return;
     }
@@ -678,8 +726,15 @@ const CanvasComposer = {
     if (wf.grid && this.ensureGridParams(gen)) Canvas.save();
     const prompt = (gen.prompt || "").trim() || Canvas.upstreamPromptText(genId);
     if (wf.supports_prompt === false) {
-      // 纯放大类工作流没有提示词：只要参考图
-      if (!Canvas.mediaRefsFor(genId).length) {
+      // 纯放大类工作流没有提示词：有视频输入要求（视频放大）的就要视频；
+      // 只吃图的（图片放大 / 网格拼接）要图片素材。
+      const refs = Canvas.mediaRefsFor(genId);
+      const needVideo = !!wf.needs_video;
+      if (needVideo) {
+        if (!refs.some((ref) => (ref.kind || "image") === "video")) {
+          return warn("缺少输入视频", "这个工作流要放大一段视频：从视频素材节点拉一条线过来，或点「+」添加视频。");
+        }
+      } else if (!refs.length) {
         return warn("缺少素材", "这个工作流需要一张图片，从素材节点拉一条线过来。");
       }
     } else if (!prompt) {
@@ -695,9 +750,12 @@ const CanvasComposer = {
     const multiModal = !isInpaint && (limits.videos != null || limits.audios != null);
     // 声音克隆这类工作流只吃参考音频；普通图片 / 视频工作流只吃图片
     const needsAudio = !isInpaint && !!wf.needs_audio;
+    // 视频放大这类『只吃视频』的工作流（needs_video）：只收视频素材，别按图片工作流把它滤掉
+    const needsVideo = !isInpaint && !!wf.needs_video;
     let media = isInpaint ? [] : Canvas.mediaRefsFor(genId).filter((ref) => {
       if (ref.kind === "prompt") return true;
       const kind = ref.kind || "image";
+      if (needsVideo) return kind === "video";
       if (needsAudio && !wf.needs_image) return kind === "audio";
       // 文生视频 / 文生图不吃素材：上游接了图也不要去 prepareRefs（否则会白白往 ComfyUI 传一遍）
       // image_optional 的工作流例外：有图就走图生视频
@@ -745,12 +803,12 @@ const CanvasComposer = {
       // 纯 Python 工作流（网格拼接）：素材不传 ComfyUI，直接把来源 + 名字交给后端
       const local = (wf.engine || "comfy") === "python";
       const prepared = local ? media : await Canvas.prepareRefs(media);
-      // 多参考工作流把所有素材塞进同一个任务；其余按 images_per_task 分组
-      const per = multiModal || local || needsAudio
+      // 多参考 / 纯视频工作流把所有素材塞进同一个任务；其余按 images_per_task 分组
+      const per = multiModal || local || needsAudio || needsVideo
         ? Math.max(1, prepared.length)
         : Math.max(1, Number(wf.images_per_task) || 1);
       const jobs = [];
-      if ((wf.needs_image || needsAudio || wf.image_optional) && prepared.length) {
+      if ((wf.needs_image || wf.needs_video || needsAudio || wf.image_optional) && prepared.length) {
         for (let i = 0; i < prepared.length; i += per) jobs.push(prepared.slice(i, i + per));
       } else {
         jobs.push(null);
@@ -1069,6 +1127,16 @@ const CanvasComposer = {
         p.scale = Number(event.target.value);
         const out = event.target.parentElement.querySelector("output");
         if (out) out.textContent = `${p.scale.toFixed(1)}×`;
+        if (this.mode === "gen") Canvas.save();
+        this.syncRangeFills();
+        this.renderLabels();
+        return;
+      }
+      if (event.target.id === "cvPreviewRange") {
+        const value = Math.max(0, Number(event.target.value) || 0);
+        p.preview_seconds = value;
+        const out = event.target.parentElement.querySelector("output");
+        if (out) out.textContent = value > 0 ? `${value} 秒` : "整段";
         if (this.mode === "gen") Canvas.save();
         this.syncRangeFills();
         this.renderLabels();

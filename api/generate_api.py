@@ -159,7 +159,7 @@ def workflow_params(workflow_id):
     # 本机对应名：存的模型名在这台机器上没有时，先按解析规则找一个本机同类模型，
     # 前端直接选中它，用户不用自己翻几十项的清单
     resolved = {}
-    for key, (node, field, kind) in model_fields.items():
+    for key, (node, field, field_kind) in model_fields.items():
         value = saved.get(key) or defaults.get(key)
         if not value or not node:
             continue
@@ -169,7 +169,7 @@ def workflow_params(workflow_id):
             candidates = []
         if not candidates:
             continue
-        hit = resolve(kind, value, candidates)
+        hit = resolve(field_kind, value, candidates)
         if hit and str(hit) != str(value):
             resolved[key] = hit
     return jsonify({

@@ -135,6 +135,19 @@ const Composer = {
       range.value = State.params.scale;
       $("#scaleValue").textContent = `${Number(State.params.scale).toFixed(1)}×`;
     }
+    // 视频放大：试跑秒数滑块跟放大倍数放一起（属于这个工作流的参数，不在设置里）
+    // 有 scale 的视频工作流都显示：0 = 整段，N = 从 0 秒开始只放大前 N 秒
+    const previewField = $("#previewField");
+    const hasPreview = !!(wf.scale && kind === "video");
+    if (previewField) previewField.hidden = !hasPreview;
+    if (hasPreview) {
+      const pRange = $("#previewRange");
+      const raw = Number(State.params.preview_seconds ?? 0) || 0;
+      // 滑块上限设成 30 秒；工作流里存过更大的值也照常显示
+      pRange.max = Math.max(30, raw);
+      pRange.value = raw;
+      $("#previewValue").textContent = raw > 0 ? `${raw} 秒` : "整段";
+    }
 
     const chip = $("#paramsChip");
     chip.classList.toggle("locked", locked);
@@ -211,6 +224,13 @@ const Composer = {
       } else {
         text = `参考音频：${audios[0].origin || audios[0].name}（音色取自这段音频，逐字稿在 设置 → 音频参数 里改）。`;
       }
+    } else if (wf.needs_video) {
+      // 视频放大这类：只吃一段输入视频，不吃图、不写提示词
+      const videos = State.references.filter((ref) => (ref.kind || "image") === "video");
+      text = videos.length
+        ? `输入视频：${videos[0].origin || videos[0].name}（输出按设置的倍数放大，保留原音轨${
+          Number(State.params.preview_seconds || 0) > 0 ? `；试跑只放前 ${Number(State.params.preview_seconds)} 秒` : ""}）。`
+        : `「${wf.name}」需要一段输入视频：点左上角「参考图」或把视频文件拖进来，再调好放大倍数。`;
     } else if (wf.needs_image) {
       const noPrompt = wf.supports_prompt === false;
       const limits = wf.limits || {};
@@ -358,11 +378,13 @@ const Composer = {
       const videoFirst = type === "video" && hasImage
         ? list.find((wf) => wf.id === "minimax-h3-首帧生视频")
         : null;
-      // 记住的选择优先；没有就从第一个「正常」工作流开始（网格拼接这种专用工具不当默认）
+      // 记住的选择优先；没有就从第一个「正常」工作流开始
+      // （网格拼接 / 纯放大这类专用工具不当默认，视频放大也不该抢文生视频的默认位）
+      const normal = (wf) => wf.engine !== "python" && !wf.scale;
       const target = list.find((wf) => wf.id === this._remember[type])
         || videoFirst
-        || list.find((wf) => wf.engine !== "python" && prefer(wf))
-        || list.find((wf) => wf.engine !== "python")
+        || list.find((wf) => normal(wf) && prefer(wf))
+        || list.find(normal)
         || list[0];
       if (target) this.setWorkflow(target.id);
       else {
@@ -389,14 +411,20 @@ const Composer = {
       box.innerHTML = `<div class="wf-empty">当前类型还没有工作流</div>`;
       return;
     }
-    box.innerHTML = list.map((wf) => `
+    const item = (wf) => `
       <button class="workflow-item ${wf.id === State.workflow ? "active" : ""}" data-id="${escapeHtml(wf.id)}">
         <span class="wf-icon">${icon(wf.kind === "video" ? "video" : wf.kind === "audio" ? "mic" : "image")}</span>
         <span><span class="wf-name">${escapeHtml(wf.name)}</span>
           <span class="wf-desc" style="display:block">${escapeHtml(wf.description)} · ${
             wf.engine === "python" ? "本地运算" : `${wf.node_count} 节点`}</span></span>
         <span class="wf-check">${icon("check")}</span>
-      </button>`).join("");
+      </button>`;
+    // 和设置页共用一套分类：同一模型系列的排在一起，标题写清是哪套模型
+    box.innerHTML = WFFamily.groups(list).map((group) => `
+      <div class="workflow-group">
+        <div class="workflow-group-head"><span>${escapeHtml(group.label)}</span><em>${group.items.length}</em></div>
+        <div class="workflow-group-body">${group.items.map(item).join("")}</div>
+      </div>`).join("");
   },
 
   renderChoices() {
@@ -474,8 +502,13 @@ const Composer = {
     }
     if (wf.scale) {
       const factor = Number(p.scale || wf.scale.default || 2).toFixed(1);
-      $("#paramsLabel").textContent = `放大 ×${factor}`;
-      $("#sizePreview").textContent = `输出 = 原图 × ${factor}`;
+      const preview = Number(p.preview_seconds || 0) || 0;
+      $("#paramsLabel").textContent = preview > 0
+        ? `放大 ×${factor} · 前 ${preview} 秒`
+        : `放大 ×${factor}`;
+      $("#sizePreview").textContent = preview > 0
+        ? `只放大前 ${preview} 秒（从 0 秒开始），输出 = 原视频 × ${factor}`
+        : `输出 = 原视频 × ${factor}（整段）`;
       return;
     }
     if (this.isVideo()) {
@@ -607,6 +640,12 @@ const Composer = {
     $("#scaleRange").addEventListener("input", (event) => {
       State.params.scale = Number(event.target.value);
       $("#scaleValue").textContent = `${State.params.scale.toFixed(1)}×`;
+      this.updateLabels();
+    });
+    $("#previewRange")?.addEventListener("input", (event) => {
+      const value = Number(event.target.value) || 0;
+      State.params.preview_seconds = value;
+      $("#previewValue").textContent = value > 0 ? `${value} 秒` : "整段";
       this.updateLabels();
     });
     $("#customWidth").addEventListener("input", (event) => {
@@ -1040,7 +1079,8 @@ const Composer = {
     const needsAudio = !!workflow.needs_audio;
     // image_optional 的工作流（Wan 2.2 TI2V）有图走图生视频、没图就是文生，
     // 不能按 needs_image=false 把已选参考图丢掉
-    let refs = (workflow.needs_image || needsAudio || workflow.image_optional) ? State.references : [];
+    // 视频放大这类要输入视频的工作流，参考素材里必须有视频
+    let refs = (workflow.needs_image || workflow.needs_video || needsAudio || workflow.image_optional) ? State.references : [];
     if (needsAudio && !workflow.needs_image) {
       // 声音克隆只认参考音频，而且一次只用第一段
       refs = refs.filter((ref) => (ref.kind || "image") === "audio").slice(0, 1);
@@ -1072,6 +1112,12 @@ const Composer = {
           : video
             ? "图生视频需要一张参考图作为首帧，点左侧「参考图」选一张。"
             : "当前工作流需要参考图，点左侧「参考图」选一张。",
+      });
+    }
+    if (workflow.needs_video && !refs.some((ref) => (ref.kind || "image") === "video")) {
+      return Dialog.warn({
+        title: "缺少输入视频",
+        message: `「${workflow.name}」要把一段视频放大：点左上角素材按钮选一个视频（mp4 / webm / mov），或直接拖进来。`,
       });
     }
     if (needsAudio && !refs.length) {

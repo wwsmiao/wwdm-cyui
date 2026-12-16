@@ -66,6 +66,7 @@ class Workflow:
     # 执行引擎：comfy = 提交给 ComfyUI；python = 后端自己算（没有 graph_file）
     engine = "comfy"
     needs_image = False      # 是否必须提供参考图
+    needs_video = False      # 是否必须提供输入视频（视频放大这类）
     needs_audio = False      # 是否必须提供参考音频（声音克隆）
     supports_prompt = True   # 是否有提示词输入（纯放大类工作流为 False）
     scale_param = None       # 只有一个「放大倍数」滑块的工作流在这里声明 {min,max,step,default}
@@ -117,10 +118,23 @@ class Workflow:
         graph = self.graph() or {}
         return len(self.nodes_of(graph))
 
+    def model_file(self) -> str:
+        """图里 UNETLoader 的底模文件名（设置页按模型分类排序用）；取不到给空串。"""
+        graph = self.graph() or {}
+        nodes = self.nodes_of(graph)
+        for node in (nodes.values() if isinstance(nodes, dict) else nodes):
+            if not isinstance(node, dict) or node.get("class_type") != "UNETLoader":
+                continue
+            name = str((node.get("inputs") or {}).get("unet_name") or "").strip()
+            if name:
+                return name
+        return ""
+
     def list_item(self) -> dict:
         return {
             "id": self.id,
             "name": self.name or self.id,
+            "model": self.model_file(),
             "description": self.description,
             "node_count": self.node_count(),
             "kind": self.kind,
@@ -129,6 +143,7 @@ class Workflow:
             # 纯 Python 工作流自己的专属参数（网格拼接的行/列）
             "grid": getattr(self, "grid", None),
             "needs_image": self.needs_image,
+            "needs_video": bool(getattr(self, "needs_video", False)),
             # 参考图可选：有图走图生视频、没图就是纯文生（Wan 2.2 TI2V 这种）
             "image_optional": bool(getattr(self, "image_optional", False)),
             "needs_audio": bool(getattr(self, "needs_audio", False)),
@@ -169,6 +184,8 @@ class Workflow:
                 result["batch"] = 1
         if self.needs_image:
             result["image"] = params.get("image")
+        if getattr(self, "needs_video", False):
+            result["video"] = params.get("video")
         if self.needs_audio:
             result["audio"] = params.get("audio")
         return result
@@ -176,12 +193,14 @@ class Workflow:
     @staticmethod
     def coerce(key: str, raw):
         """设置面板里的字符串统一转成节点需要的类型。"""
-        if key in ("turbo", "use_lora", "enabled", "switch", "custom_size", "rewrite"):
+        if key in ("turbo", "use_lora", "enabled", "switch", "chunking", "custom_size", "rewrite"):
             return str(raw).strip().lower() in ("1", "true", "on", "yes", "开", "开启")
         if key in ("seed", "steps", "steps_turbo", "steps_full", "largest_size",
                    "tile_x", "tile_y", "resolution", "max_resolution", "batch_size",
                    "padding", "blocks_to_swap", "size_multiple", "grow_mask_by",
                    "max_new_tokens", "top_k", "depth_top_k", "resolution_steps",
+                   # 视频放大：分块 / 时序切片尺寸
+                   "tile_size", "temporal_size", "temporal_overlap",
                    "width", "height"):
             try:
                 return int(float(raw))
@@ -195,7 +214,7 @@ class Workflow:
                 return None
         if key in ("cfg", "denoise", "quality", "duration", "overlap", "noise", "shift",
                    "lora_strength", "megapixels", "turbo_strength",
-                   "shift_video", "shift_audio",
+                   "shift_video", "shift_audio", "preview_seconds",
                    # TTS 声音参数
                    "cfg_scale", "temperature", "top_p", "repetition_penalty",
                    "depth_temperature", "depth_top_p"):

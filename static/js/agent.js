@@ -173,6 +173,22 @@ const Agent = {
       if (tool.dataset.agentTool === "skill") this.openSkills();
       if (tool.dataset.agentTool === "mic") this.toggleVoice();
     });
+    // 技能选择器：点条目选中 / 点 × 取消 / 点空白收起来
+    $("#agentSkillPickClose")?.addEventListener("click", () => this.closeSkillPick());
+    $("#agentSkillPickList")?.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-skill-pick]");
+      if (!option) return;
+      this.pickSkill(option.dataset.skillPick || "");
+    });
+    $("#agentSkillActive")?.addEventListener("click", (event) => {
+      if (event.target.closest("[data-skill-clear]")) this.pickSkill("");
+    });
+    document.addEventListener("click", (event) => {
+      const pop = $("#agentSkillPick");
+      if (!pop || pop.hidden) return;
+      if (pop.contains(event.target) || event.target.closest?.('[data-agent-tool="skill"]')) return;
+      this.closeSkillPick();
+    }, true);
     $("#agentModelTag")?.addEventListener("click", () => this.openSettings());
     $("#agentFile").addEventListener("change", (event) => {
       this.addFiles([...(event.target.files || [])]);
@@ -233,7 +249,8 @@ const Agent = {
     });
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (!$("#agentHistoryPop")?.hidden) return this.closeHistory();   // 先收浮层，再收面板
+      if (!$("#agentSkillPick")?.hidden) return this.closeSkillPick();   // 先收技能浮层
+      if (!$("#agentHistoryPop")?.hidden) return this.closeHistory();   // 再收历史浮层
       if (this.opened && event.target.closest("#agentPanel, #agentInput")) this.close();
     });
     this.bindResize();
@@ -325,9 +342,111 @@ const Agent = {
     if (!silent && mode === "full") setTimeout(() => this.input.focus(), 200);
   },
 
-  /* 技能库入口：今晚只做入口，技能体系下一版接 */
-  openSkills() {
-    this.openSettings("skills");
+  /* ---------------- 技能选择器：点 Skills 选一个技能，下一句就按它执行 ---------------- */
+  activeSkill: null,       // {id, name}：发消息时会在正文前带一句「用技能 X」
+  skillCache: null,        // 技能列表缓存（点开时按需刷新）
+
+  async openSkills() {
+    const pop = $("#agentSkillPick");
+    if (!pop) return;
+    if (!pop.hidden) return this.closeSkillPick();
+    pop.hidden = false;
+    $(".agent-skill-btn")?.classList.add("active");
+    await this.loadSkillList();
+  },
+
+  closeSkillPick() {
+    const pop = $("#agentSkillPick");
+    if (pop) pop.hidden = true;
+    $(".agent-skill-btn")?.classList.remove("active");
+  },
+
+  async loadSkillList() {
+    const list = $("#agentSkillPickList");
+    const count = $("#agentSkillPickCount");
+    if (!list) return;
+    if (!this.skillCache) list.innerHTML = `<div class="agent-skill-pick-empty">正在读取技能…</div>`;
+    try {
+      const data = await API.listSkills();
+      this.skillCache = (data.skills || []).filter((item) => item.enabled !== false);
+    } catch (error) {
+      list.innerHTML = `<div class="agent-skill-pick-empty">读取技能失败：${escapeHtml(error.message)}</div>`;
+      return;
+    }
+    const rows = this.skillCache;
+    if (count) count.textContent = rows.length ? `${rows.length} 个可用` : "";
+    if (!rows.length) {
+      list.innerHTML = `<div class="agent-skill-pick-empty">
+        还没有启用中的技能。到 <b>设置 → 技能</b> 里导入，或直接跟我说「给我装一个 XX 技能」。
+      </div>`;
+      return;
+    }
+    const masters = rows.filter((item) => !item.parent);
+    const byId = new Map(rows.map((item) => [item.id, item]));
+    // 已选的技能排在最前，省得每次翻
+    const current = this.activeSkill?.id;
+    const card = (item, isChild = false) => {
+      const on = current === item.id;
+      const kids = (item.children || []).filter((id) => byId.has(id));
+      return `
+        <div class="agent-skill-opt ${isChild ? "child" : ""} ${on ? "on" : ""}" data-skill-pick="${escapeHtml(item.id)}">
+          <div class="agent-skill-opt-main">
+            <b>${escapeHtml(item.name || item.id)}${item.version ? ` <em>v${escapeHtml(item.version)}</em>` : ""}</b>
+            <span>${escapeHtml(item.summary || "（没有描述）")}</span>
+          </div>
+          ${kids.length ? `<em class="agent-skill-opt-kit">套件</em>` : ""}
+          <svg class="tiny"><use href="#i-chevron"/></svg>
+        </div>
+        ${kids.map((id) => card(byId.get(id), true)).join("")}`;
+    };
+    const ordered = [
+      ...masters.filter((item) => item.id === current),
+      ...masters.filter((item) => item.id !== current),
+    ];
+    list.innerHTML = `
+      <div class="agent-skill-opt auto ${current ? "" : "on"}" data-skill-pick="">
+        <div class="agent-skill-opt-main">
+          <b>自动判断</b><span>不指定技能，由薇薇按你的需求自己决定查哪份手册</span>
+        </div>
+        <svg class="tiny"><use href="#i-check"/></svg>
+      </div>
+      ${ordered.map((item) => card(item)).join("")}`;
+  },
+
+  pickSkill(id) {
+    if (!id) {
+      this.activeSkill = null;
+    } else {
+      const found = (this.skillCache || []).find((item) => item.id === id);
+      this.activeSkill = { id, name: found?.name || id };
+    }
+    this.renderSkillChip();
+    this.closeSkillPick();
+    this.input?.focus();
+  },
+
+  /* 指定技能时插在正文最前面的那句话（也用于气泡里把它藏掉） */
+  skillDirective(skill) {
+    return `【用技能 ${skill.id}】本次先 read_skill 读它，按它的流程和细则执行；缺细则再 read_skill_file。`;
+  },
+
+  renderSkillChip() {
+    const box = $("#agentSkillActive");
+    if (!box) return;
+    const skill = this.activeSkill;
+    if (!skill) {
+      box.hidden = true;
+      box.innerHTML = "";
+      $(".agent-skill-btn")?.classList.remove("picked");
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `
+      <span class="agent-skill-chip" title="发送时会让薇薇先读这个技能再执行">
+        ${icon("sparkle", "tiny")}<b>${escapeHtml(skill.name)}</b>
+        <button type="button" data-skill-clear title="取消指定技能"><svg><use href="#i-close"/></svg></button>
+      </span>`;
+    $(".agent-skill-btn")?.classList.add("picked");
   },
 
   /* ---------------- 语音对话 ---------------- */
@@ -682,6 +801,11 @@ const Agent = {
       ? "我上传了文档，先通读，再按我接下来说的要求处理。"
       : "看看这些图，给我一些创作建议。";
     let merged = this.composeWithDocs(text || fallback, docs);
+    // 用户在 Skills 里指定了技能：在正文最前面加一句明确的执行要求。
+    // 这样既不用改接口，模型也一定看得见（气泡里会把这一行藏起来，不脏眼睛）。
+    if (this.activeSkill?.id) {
+      merged = `${this.skillDirective(this.activeSkill)}\n\n${merged}`;
+    }
     // 图片先传上服务器再落到画布：模型拿到节点 id 才能把这些图当参考图/素材用
     if (images.length) {
       const notes = await this.uploadImagesToCanvas(images);
@@ -1412,6 +1536,9 @@ const Agent = {
       this.messages = [];
       this.awaitingResume = false;
       this.historyStamp = 0;
+      // 新对话不继承上一次指定的技能，需要时重新点 Skills
+      this.activeSkill = null;
+      this.renderSkillChip();
       try { localStorage.removeItem(this.historyCacheKey()); } catch { /* 忽略 */ }
       this.body.innerHTML = "";
       this.renderWelcome();
@@ -1621,7 +1748,9 @@ const Agent = {
       const full = typeof msg.content === "string"
         ? msg.content
         : (msg.content.find((part) => part.type === "text")?.text || "");
-      const { body: text, docs } = isUser ? this.splitAttachments(full) : { body: full, docs: [] };
+      // 指定技能那句是给模型看的指令，气泡里不展示（技能已经在输入框上方显示着）
+      const shown = isUser ? full.replace(/^【用技能 [^】]+】[^\n]*\n\n/, "") : full;
+      const { body: text, docs } = isUser ? this.splitAttachments(shown) : { body: full, docs: [] };
       const images = typeof msg.content === "string"
         ? []
         : msg.content.filter((part) => part.type === "image_url").map((part) => part.image_url.url);

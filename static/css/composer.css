@@ -257,6 +257,21 @@
 }
 
 .workflow-list { padding: 6px; max-height: 300px; overflow-y: auto; }
+/* 工作流按模型系列分组：组标题吸顶，滚动时也知道自己在看哪套模型 */
+.workflow-group + .workflow-group { margin-top: 6px; }
+.workflow-group-head {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px 5px; margin-bottom: 2px;
+  font-size: 10.5px; color: var(--muted);
+  background: #2a2d2f; border-bottom: 1px dashed var(--line-soft);
+}
+.workflow-group-head span { font-weight: 600; color: #cfd4cc; }
+.workflow-group-head em {
+  font-style: normal; font-size: 9.5px; color: var(--muted-2);
+  padding: 0 5px; border-radius: 999px; border: 1px solid var(--line);
+}
+.workflow-group-body { display: flex; flex-direction: column; gap: 1px; }
 .workflow-item {
   width: 100%; padding: 9px 10px; border-radius: 8px; text-align: left;
   display: flex; gap: 9px; align-items: flex-start; transition: .14s;

@@ -10,13 +10,13 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/stage.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/notes.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/context-menu.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/composer.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/composer.css', v='20261214a') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/infinite-canvas.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/monitor.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css', v='20261207f') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css', v='20261213a') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/picker.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/library.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/library.css', v='20261216c') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/drawer.css') }}">
 <script>
   /* 首屏就按上次的视图渲染：刷新时不会先闪一下卡片模式再跳回去 */
@@ -32,7 +32,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/dialog.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/workbench.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/mask.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/agent.css', v='20261207a') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/agent.css', v='20261213a') }}">
 </head>
 <body>
 
@@ -413,13 +413,6 @@
             </div>
             <p class="hint" id="gridHint"></p>
           </div>
-          <div class="field" id="scaleField" hidden>
-            <label>放大倍数 <small>1 – 10 倍</small></label>
-            <div class="range-row">
-              <input id="scaleRange" type="range" min="1" max="10" step="0.1" value="2">
-              <output id="scaleValue">2.0×</output>
-            </div>
-          </div>
           <div class="field" id="ratioField">
             <label>图片比例</label>
             <div class="choice-grid" id="ratioChoices"></div>
@@ -442,6 +435,20 @@
           </div>
         </div>
         <div id="videoParamsGroup" hidden>
+          <div class="field" id="scaleField" hidden>
+            <label>放大倍数 <small>1 – 4 倍</small></label>
+            <div class="range-row">
+              <input id="scaleRange" type="range" min="1" max="4" step="0.25" value="2">
+              <output id="scaleValue">2.0×</output>
+            </div>
+          </div>
+          <div class="field" id="previewField" hidden>
+            <label>试跑秒数 <small>0 = 放大整段；N 秒 = 从 0 秒起只放大前 N 秒</small></label>
+            <div class="range-row">
+              <input id="previewRange" type="range" min="0" max="30" step="1" value="0">
+              <output id="previewValue">整段</output>
+            </div>
+          </div>
           <div class="field" id="videoRatioField">
             <label>视频比例 <small>由尺寸节点计算宽高</small></label>
             <div class="choice-row" id="videoRatioChoices"></div>
@@ -998,7 +1005,17 @@
       </div>
       <div class="agent-body" id="agentBody"></div>
       <footer class="agent-foot">
+        <div class="agent-skill-pick" id="agentSkillPick" hidden>
+          <div class="agent-skill-pick-bar">
+            <b>选择要调用的技能</b>
+            <span class="agent-skill-pick-count" id="agentSkillPickCount"></span>
+            <span class="spacer"></span>
+            <button class="icon-btn tiny" id="agentSkillPickClose" title="关闭"><svg><use href="#i-close"/></svg></button>
+          </div>
+          <div class="agent-skill-pick-list" id="agentSkillPickList"></div>
+        </div>
         <div class="agent-input">
+          <div class="agent-skill-active" id="agentSkillActive" hidden></div>
           <div class="agent-attachments" id="agentAttach" hidden></div>
           <textarea id="agentInput" rows="1" placeholder="描述你想创作的内容…"></textarea>
           <div class="agent-input-row">
@@ -1070,13 +1087,13 @@
 <script src="{{ url_for('static', filename='js/util.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dialog.js') }}"></script>
 <script src="{{ url_for('static', filename='js/api.js', v='20261207f') }}"></script>
-<script src="{{ url_for('static', filename='js/state.js') }}"></script>
+<script src="{{ url_for('static', filename='js/state.js', v='20261216b') }}"></script>
 <script src="{{ url_for('static', filename='js/projects.js') }}"></script>
-<script src="{{ url_for('static', filename='js/composer.js') }}"></script>
-<script src="{{ url_for('static', filename='js/infinite-canvas.js', v='20261207c') }}"></script>
-<script src="{{ url_for('static', filename='js/canvas-composer.js', v='20261207a') }}"></script>
+<script src="{{ url_for('static', filename='js/composer.js', v='20261216b') }}"></script>
+<script src="{{ url_for('static', filename='js/infinite-canvas.js', v='20261216d') }}"></script>
+<script src="{{ url_for('static', filename='js/canvas-composer.js', v='20261216d') }}"></script>
 <script src="{{ url_for('static', filename='js/works.js') }}"></script>
-<script src="{{ url_for('static', filename='js/card-menu.js') }}"></script>
+<script src="{{ url_for('static', filename='js/card-menu.js', v='20261216c') }}"></script>
 <script src="{{ url_for('static', filename='js/mask-editor.js') }}"></script>
 <script src="{{ url_for('static', filename='js/workbench-edit.js') }}"></script>
 <script src="{{ url_for('static', filename='js/notes.js') }}"></script>
@@ -1084,13 +1101,14 @@
 <script src="{{ url_for('static', filename='js/gallery.js') }}"></script>
 <script src="{{ url_for('static', filename='js/picker.js') }}"></script>
 <script src="{{ url_for('static', filename='js/asset-lib.js') }}"></script>
-<script src="{{ url_for('static', filename='js/workflow-params.js') }}"></script>
+<script src="{{ url_for('static', filename='js/wf-family.js', v='20261214a') }}"></script>
+<script src="{{ url_for('static', filename='js/workflow-params.js', v='20261214a') }}"></script>
 <script src="{{ url_for('static', filename='js/prompt-templates.js') }}"></script>
-<script src="{{ url_for('static', filename='js/prompt-params.js') }}"></script>
+<script src="{{ url_for('static', filename='js/prompt-params.js', v='20261214a') }}"></script>
 <script src="{{ url_for('static', filename='js/manifest.js') }}"></script>
 <script src="{{ url_for('static', filename='js/agent-tools.js', v='20261207e') }}"></script>
-<script src="{{ url_for('static', filename='js/agent.js', v='20261207e') }}"></script>
-<script src="{{ url_for('static', filename='js/skills.js', v='20261207a') }}"></script>
+<script src="{{ url_for('static', filename='js/agent.js', v='20261213a') }}"></script>
+<script src="{{ url_for('static', filename='js/skills.js', v='20261213a') }}"></script>
 <script src="{{ url_for('static', filename='js/main.js', v='20261207g') }}"></script>
 </body>
 </html>

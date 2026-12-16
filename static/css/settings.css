@@ -40,7 +40,21 @@
 .setting-field input:focus { border-color: var(--accent-dim); }
 .about-list { border: 1px solid var(--line-soft); border-radius: 9px; overflow: hidden; }
 
-.workflow-accordion { display: flex; flex-direction: column; gap: 8px; }
+.workflow-accordion { display: flex; flex-direction: column; gap: 12px; }
+/* 图片工作流按底模分组：组标题 + 组内折叠项 */
+.wf-group { display: flex; flex-direction: column; gap: 8px; }
+.wf-group-head {
+  display: flex; align-items: center; gap: 8px; padding: 0 2px 2px;
+  font-size: 11px; letter-spacing: .04em; color: var(--muted); text-transform: none;
+  border-bottom: 1px dashed var(--line-soft); padding-bottom: 6px;
+}
+.wf-group-head span { font-weight: 600; color: #cfd4cc; }
+.wf-group-head em {
+  font-style: normal; font-size: 10px; color: var(--muted-2);
+  padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .04);
+}
+.wf-group-body { display: flex; flex-direction: column; gap: 8px; }
 .wf-accordion-item { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 .wf-accordion-head {
   width: 100%; height: 40px; padding: 0 12px; display: flex; align-items: center; gap: 8px;
@@ -246,36 +260,76 @@
 .skill-import { display: flex; gap: 8px; margin: 10px 0 6px; }
 .skill-import input { flex: 1; height: 32px; padding: 0 10px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--panel); color: inherit; font-size: 12px; }
-.skill-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
-.skill-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-  background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+/* 卡片模式：2 列 n 行，同一行等高 */
+.skill-list {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px; margin-top: 8px; align-items: stretch;
+}
+.skill-item {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  background: var(--panel); display: flex; flex-direction: column; gap: 6px;
+  height: 100%; min-width: 0;
+}
 .skill-item.off { opacity: .55; }
 .skill-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .skill-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.skill-title strong { font-size: 12.5px; font-weight: 600; }
-.skill-title em { font-style: normal; font-size: 10px; color: var(--muted-2); }
-.skill-desc { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
-.skill-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 10.5px; color: var(--muted-2); }
+.skill-title strong { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-title em { font-style: normal; font-size: 10px; color: var(--muted-2); flex: none; }
+/* 描述固定 3 行，卡片高度整齐；长描述后面的事让「查看说明」干 */
+.skill-desc {
+  margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; min-height: 3.3em;
+}
+.skill-meta {
+  display: flex; flex-wrap: wrap; gap: 6px; font-size: 10px; color: var(--muted-2);
+}
+.skill-meta span {
+  padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--line-soft); background: rgba(255, 255, 255, .03);
+}
+.skill-meta .skill-kit { color: var(--accent); border-color: var(--accent-dim); background: var(--accent-soft); }
+.skill-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  margin-top: auto; padding-top: 4px;
+  font-size: 10.5px; color: var(--muted-2);
+}
 .skill-foot .soft-btn { height: 24px; padding: 0 8px; font-size: 10.5px; }
 .skill-foot .soft-btn.danger { color: #ff9d9d; border-color: rgba(255,120,120,.28); }
 .skill-preview { margin-top: 10px; max-height: 340px; overflow: auto; padding: 10px 12px;
   border-radius: 10px; border: 1px solid var(--line); background: rgba(0,0,0,.25);
   font-size: 11px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 
-/* 套件里折叠的环节 */
-.skill-children { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px;
-  padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, .03);
-  border: 1px solid var(--line); }
-.skill-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* 套件环节：默认折叠，点开再看 */
+.skill-children {
+  margin: 2px 0 0; padding: 0; border-radius: 8px; border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, .03);
+}
+.skill-children > summary {
+  cursor: pointer; list-style: none; padding: 5px 8px; font-size: 10.5px; color: var(--muted);
+}
+.skill-children > summary::-webkit-details-marker { display: none; }
+.skill-children > summary::before { content: "▸ "; color: var(--muted-2); }
+.skill-children[open] > summary::before { content: "▾ "; }
+.skill-children[open] > summary { border-bottom: 1px solid var(--line-soft); }
+.skill-children > .skill-child { padding: 5px 8px; }
+
+/* 套件里的每个环节（外层 <details> 的样式在上面「卡片模式」一节） */
+.skill-child { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; }
 .skill-child.off { opacity: .5; }
 .skill-child-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .skill-child-main b { font-size: 11.5px; font-weight: 500; color: var(--text); }
 .skill-child-main em { font-style: normal; font-size: 10px; color: var(--muted-2);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; }
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .skill-child-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .skill-child-actions .soft-btn { height: 22px; padding: 0 7px; font-size: 10.5px; }
 .skill-child-actions .switch { transform: scale(.85); transform-origin: right center; }
+
+/* 窄屏：技能卡片退回单列，别把设置页挤成两半 */
+@media (max-width: 900px) {
+  .skill-list { grid-template-columns: 1fr; }
+}
 
 /* ---------- 关于和更新：更新指令框 ---------- */
 .update-box {

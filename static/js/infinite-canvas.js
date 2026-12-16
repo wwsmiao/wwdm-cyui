@@ -1032,8 +1032,11 @@ const Canvas = {
       if (gen.kind === "prompt") return (gen.refs || []).map((ref) => ({ ...ref, auto: false }));
       // 已出结果 → 把结果当素材传给下游；还没出结果 → 传它手动引用的素材
       // 只沿相邻连线传递：A→B→C 时 C 收 B 的素材，不收 A 的
+      // kind 兜底：旧节点可能没写 gen.kind，从结果扩展名判断（.mp4 → video）
+      const resultKind = gen.kind || (gen.results?.[0] || gen.result || "").match(/\.(mp4|webm|mov|mkv|avi)(?:$|\?)/i)
+        ? "video" : (gen.kind || "image");
       const results = (gen.results || (gen.result ? [gen.result] : [])).map((url) => ({
-        source: "project", name: url, kind: gen.kind,
+        source: "project", name: url, kind: resultKind,
         origin: gen.prompt || node.title, url,
       }));
       if (results.length) return results;

@@ -1,0 +1,381 @@
+{
+  "73": {
+    "inputs": {
+      "file": "ting悬崖弹射.mp4",
+      "video-preview": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "加载视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "76": {
+    "inputs": {
+      "filename_prefix": "video/Upscaled_seedVR2",
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "116",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "106": {
+    "inputs": {
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 64,
+      "temporal_overlap": 8,
+      "pixels": [
+        "112",
+        0
+      ],
+      "vae": [
+        "107",
+        0
+      ]
+    },
+    "class_type": "VAEEncodeTiled",
+    "_meta": {
+      "title": "VAE编码（分块）",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "107": {
+    "inputs": {
+      "vae_name": "ema_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "108": {
+    "inputs": {
+      "unet_name": "seedvr2_3b_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "109": {
+    "inputs": {
+      "seed": 959948902156062,
+      "steps": 1,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "108",
+        0
+      ],
+      "positive": [
+        "114",
+        0
+      ],
+      "negative": [
+        "114",
+        1
+      ],
+      "latent_image": [
+        "121",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "110": {
+    "inputs": {
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 64,
+      "temporal_overlap": 8,
+      "samples": [
+        "122",
+        0
+      ],
+      "vae": [
+        "107",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeTiled",
+    "_meta": {
+      "title": "VAE解码（分块）",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "111": {
+    "inputs": {
+      "resize_type": "scale by multiplier",
+      "resize_type.multiplier": [
+        "124",
+        0
+      ],
+      "scale_method": "lanczos",
+      "input": [
+        "115",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "调整图像/掩码大小",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "112": {
+    "inputs": {
+      "resized_images": [
+        "111",
+        0
+      ]
+    },
+    "class_type": "SeedVR2Preprocess",
+    "_meta": {
+      "title": "预处理 SeedVR2 输入",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "113": {
+    "inputs": {
+      "color_correction_method": "wavelet",
+      "images": [
+        "110",
+        0
+      ],
+      "original_resized_images": [
+        "111",
+        0
+      ]
+    },
+    "class_type": "SeedVR2PostProcessing",
+    "_meta": {
+      "title": "后处理 SeedVR2 输出",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "114": {
+    "inputs": {
+      "model": [
+        "108",
+        0
+      ],
+      "vae_conditioning": [
+        "121",
+        0
+      ]
+    },
+    "class_type": "SeedVR2Conditioning",
+    "_meta": {
+      "title": "应用 SeedVR2 条件",
+      "cnr_id": "comfy-core",
+      "ver": "0.27.0"
+    }
+  },
+  "115": {
+    "inputs": {
+      "video": [
+        "118",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "获取视频元素",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "116": {
+    "inputs": {
+      "fps": [
+        "115",
+        2
+      ],
+      "bit_depth": [
+        "115",
+        3
+      ],
+      "color_space": "HDR",
+      "chroma_subsampling": "auto",
+      "codec": "none",
+      "images": [
+        "113",
+        0
+      ],
+      "audio": [
+        "115",
+        1
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "创建视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "117": {
+    "inputs": {
+      "start_time": 0,
+      "duration": 1,
+      "strict_duration": false,
+      "video": [
+        "73",
+        0
+      ]
+    },
+    "class_type": "Video Slice",
+    "_meta": {
+      "title": "视频切片",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "118": {
+    "inputs": {
+      "switch": false,
+      "on_false": [
+        "73",
+        0
+      ],
+      "on_true": [
+        "117",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切片视频真|全部视频假",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "119": {
+    "inputs": {
+      "temporal_overlap": 0,
+      "chunking_mode": "auto",
+      "latent": [
+        "106",
+        0
+      ]
+    },
+    "class_type": "SeedVR2TemporalChunk",
+    "_meta": {
+      "title": "分割 SeedVR2 latent",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "120": {
+    "inputs": {
+      "latents": [
+        "109",
+        0
+      ],
+      "temporal_overlap": [
+        "119",
+        1
+      ]
+    },
+    "class_type": "SeedVR2TemporalMerge",
+    "_meta": {
+      "title": "合并 SeedVR2 latent",
+      "cnr_id": "comfy-core",
+      "ver": "0.28.0"
+    }
+  },
+  "121": {
+    "inputs": {
+      "switch": [
+        "123",
+        0
+      ],
+      "on_false": [
+        "106",
+        0
+      ],
+      "on_true": [
+        "119",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "122": {
+    "inputs": {
+      "switch": [
+        "123",
+        0
+      ],
+      "on_false": [
+        "109",
+        0
+      ],
+      "on_true": [
+        "120",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "123": {
+    "inputs": {
+      "value": true
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "latent分块真|不分块假-分块速度慢但利用显存小",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "124": {
+    "inputs": {
+      "value": 2
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "放大倍数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  }
+}

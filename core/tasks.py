@@ -434,10 +434,18 @@ class TaskManager:
     @staticmethod
     def _collect_files(outputs: dict) -> list:
         files = []
-        for node_output in (outputs or {}).values():
-            # 图片节点给 images，视频节点给 gifs / videos，音频节点给 audio，统一当文件处理
+        for node_id, node_output in (outputs or {}).items():
+            # 只收 Save* 节点产出的文件：type=output。
+            # LoadVideo / LoadImage 的预览条目也是 images（type=input），
+            # 不滤掉就会被当成成品一起落盘，视频工作流会多出一份原片。
+            entries = []
             for key in ("images", "gifs", "videos", "audio"):
-                files.extend(node_output.get(key) or [])
+                entries.extend(node_output.get(key) or [])
+            if not entries:
+                continue
+            kept = [item for item in entries if (item.get("type") or "output") == "output"]
+            if kept:
+                files.extend(kept)
         return files
 
     def _save_and_finish(self, task_id: str, files: list) -> None:
@@ -632,6 +640,9 @@ class TaskManager:
                 if given < need:
                     raise ComfyError(f"「{wf_obj.name}」至少需要 {need} 张参考图，现在只有 {given} 张")
             # 声音克隆这类要参考音频的工作流：没音频直接说清楚，别等 ComfyUI 报错
+            if wf_obj is not None and getattr(wf_obj, "needs_video", False):
+                if not str(params.get("video") or "").strip():
+                    raise ComfyError(f"「{wf_obj.name}」需要一段输入视频，请先选视频再提交")
             if wf_obj is not None and getattr(wf_obj, "needs_audio", False):
                 if not str(params.get("audio") or "").strip():
                     raise ComfyError(f"「{wf_obj.name}」需要一段参考音频，请先选音频再提交")
@@ -678,11 +689,7 @@ class TaskManager:
             misses = 0
             entry = history.get(prompt_id, {})
             outputs = entry.get("outputs", {})
-            files = []
-            for node_output in outputs.values():
-                # 图片节点给 images，视频节点给 gifs / videos，音频节点给 audio，统一当文件处理
-                for key in ("images", "gifs", "videos", "audio"):
-                    files.extend(node_output.get(key) or [])
+            files = self._collect_files(outputs)
             if files:
                 return self._save_files(task_id, files)
             status = entry.get("status", {})

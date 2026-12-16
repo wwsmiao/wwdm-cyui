@@ -173,6 +173,13 @@ const CardMenu = {
     return (State.workflows || []).filter((wf) => wf.category === "inpaint" && wf.available !== false);
   },
 
+  /* 视频放大用的工作流（kind = video + category = upscale）：只在大弹窗「画面修复」里出现，
+     创作台里照常能在视频工作流里选到 */
+  videoUpscaleWorkflows() {
+    return (State.workflows || []).filter(
+      (wf) => wf.kind === "video" && wf.category === "upscale" && wf.available !== false);
+  },
+
   /* 图片编辑类工作流：吃参考图（needs_image）、不是局部重绘、不是放大/拼接这类专用工具 */
   editWorkflows() {
     return (State.workflows || []).filter((wf) => {
@@ -237,7 +244,9 @@ const CardMenu = {
       ${this.group("画面修复", [
         this.cell("edit", "图片编辑", "edit", { disabled: !canEditImage || !this.editWorkflows().length }),
         this.cell("inpaint", "局部重绘", "mask", { disabled: !canEditImage || !this.inpaintWorkflows().length }),
-      ], this.editWorkflows().length || this.inpaintWorkflows().length ? "" : "需要图片编辑工作流")}
+        this.cell("video-upscale", "视频放大", "expand", { disabled: !videoUrl || !this.videoUpscaleWorkflows().length }),
+      ], this.editWorkflows().length || this.inpaintWorkflows().length || this.videoUpscaleWorkflows().length
+        ? "" : "需要图片编辑 / 视频放大工作流")}
 
       ${this.group("更多工具", [
         this.cell("refetch", "拿最新图片", "ref"),
@@ -371,6 +380,11 @@ const CardMenu = {
       if (!video) return toast("这条作品不是视频", true);
       return this.lastFrame(task, video);
     }
+    if (act === "video-upscale") {
+      const video = this.videoOf(task);
+      if (!video) return toast("这条作品不是视频", true);
+      return this.videoUpscale(task, video);
+    }
     if (act === "regen") return this.regenerate(task);
     if (act === "remove") return this.remove(task);
 
@@ -458,6 +472,112 @@ const CardMenu = {
   },
 
   /* 取视频最后一帧 → 新建一张图片作品，并自动切过去看 */
+  /* 视频放大：问倍数 + 试跑秒数 → 把这段视频导进 ComfyUI → 提交（结果是新的视频作品） */
+  async videoUpscale(task, video) {
+    const list = this.videoUpscaleWorkflows();
+    if (!list.length) {
+      return Dialog.warn({
+        title: "还没有视频放大工作流",
+        message: "把视频放大工作流放进 workflows/ 目录（kind = video、category = upscale）后，这里就能直接放大这段视频。",
+      });
+    }
+    const saved = localStorage.getItem("wwdm-wb-video-upscale-workflow") || "";
+    const wf = list.find((item) => item.id === saved) || list[0];
+    const scale = wf.scale || { min: 1, max: 4, step: 0.25, default: 2 };
+    const value = await this.promptVideoUpscale(scale);
+    if (!value) return;
+    const { factor, preview } = value;
+    localStorage.setItem("wwdm-wb-video-upscale-workflow", wf.id);
+    try {
+      toast("正在准备视频并提交放大…");
+      const imported = await API.importReferences([{ source: "project", name: video }]);
+      const refName = imported?.items?.[0]?.name;
+      if (!refName) throw new Error("视频没能送进 ComfyUI");
+      const created = await API.generate({
+        project_id: task.project_id || State.activeId,
+        prompt: "",
+        workflow: wf.id,
+        params: { video: refName, scale: factor, preview_seconds: preview },
+      });
+      if (created?.id) {
+        toast("已提交视频放大，完成后自动切到新作品");
+        this.adoptTask(created);
+        window.Main?.refreshAll?.();
+      }
+    } catch (error) {
+      Dialog.warn({ title: "视频放大提交失败", message: error.message });
+    }
+  },
+
+  /* 视频放大弹窗：放大倍数 + 试跑秒数（0 = 整段） */
+  promptVideoUpscale(scale) {
+    return new Promise((resolve) => {
+      const layer = $("#promptLayer");
+      const input = $("#promptField");
+      const labelBox = $("#promptLabel");
+      if (!layer || !input) return resolve(null);
+      const prevTitle = $("#promptTitle").textContent;
+      const prevLabel = labelBox.innerHTML;
+      const prevLabelHidden = labelBox.hidden;
+      const prevOk = $("#promptOk").textContent;
+      const prevCancel = $("#promptCancel").textContent;
+
+      $("#promptTitle").textContent = "视频放大";
+      labelBox.innerHTML = `
+        <span class="vu-row"><b>放大倍数</b><em>${scale.min} – ${scale.max} 倍</em>
+          <input id="vuScale" type="number" min="${scale.min}" max="${scale.max}" step="${scale.step ?? 0.25}"
+                 value="${scale.default ?? 2}"></span>
+        <span class="vu-row"><b>试跑秒数</b><em>0 = 整段；N = 从 0 秒起放大前 N 秒</em>
+          <input id="vuPreview" type="number" min="0" step="1" value="0"></span>`;
+      labelBox.hidden = false;
+      $("#promptOk").textContent = "开始放大";
+      $("#promptCancel").textContent = "取消";
+      input.value = "";
+      input.placeholder = "";
+      // 倍数和试跑秒数直接用上面的两个输入框；promptField 藏在后面只当占位
+      input.hidden = true;
+      layer.hidden = false;
+      const scaleInput = $("#vuScale");
+      const previewInput = $("#vuPreview");
+      scaleInput?.focus();
+      scaleInput?.select();
+
+      const finish = (result) => {
+        layer.hidden = true;
+        input.hidden = false;
+        labelBox.innerHTML = prevLabel;
+        labelBox.hidden = prevLabelHidden;
+        $("#promptTitle").textContent = prevTitle;
+        $("#promptOk").textContent = prevOk;
+        $("#promptCancel").textContent = prevCancel;
+        $("#promptOk").removeEventListener("click", ok);
+        $("#promptCancel").removeEventListener("click", cancel);
+        [scaleInput, previewInput].forEach((el) => el?.removeEventListener("keydown", onKey));
+        resolve(result);
+      };
+      const ok = () => {
+        const factor = Number(String(scaleInput?.value ?? "").trim());
+        const preview = Number(String(previewInput?.value ?? "").trim() || 0);
+        if (!Number.isFinite(factor) || factor < scale.min || factor > scale.max) {
+          return toast(`放大倍数要在 ${scale.min} – ${scale.max} 之间`, true);
+        }
+        if (!Number.isFinite(preview) || preview < 0) {
+          return toast("试跑秒数要填 0 或正整数（0 = 整段）", true);
+        }
+        finish({ factor, preview: Math.min(3600, Math.floor(preview)) });
+      };
+      const cancel = () => finish(null);
+      const onKey = (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") { event.preventDefault(); ok(); }
+        if (event.key === "Escape") { event.preventDefault(); cancel(); }
+      };
+      $("#promptOk").addEventListener("click", ok);
+      $("#promptCancel").addEventListener("click", cancel);
+      [scaleInput, previewInput].forEach((el) => el?.addEventListener("keydown", onKey));
+    });
+  },
+
   async lastFrame(task, url) {
     if (this._frameBusy) return;
     this._frameBusy = true;

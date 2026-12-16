@@ -15,12 +15,14 @@ const PromptParams = {
         this.data[workflow.id] = {
           ...info.defaults, ...info.saved,
           _options: info.options || {},
+          _id: workflow.id,
           _name: workflow.name,
+          _model: workflow.model || "",
           _available: info.available !== false,
           _reason: info.unavailable_reason || "",
         };
       } catch {
-        this.data[workflow.id] = { _options: {}, _name: workflow.name };
+        this.data[workflow.id] = { _options: {}, _id: workflow.id, _name: workflow.name, _model: workflow.model || "" };
       }
     }
     if (!this.openIds.size && workflows.length) this.openIds.add(workflows[0].id);
@@ -97,30 +99,48 @@ const PromptParams = {
       box.innerHTML = `<div class="wf-empty">还没有接入提示词工作流，把 LLM 工作流放进 workflows/ 并在 manifest 里标记 kind 为 llm。</div>`;
       return;
     }
-    box.innerHTML = entries.map(([id, values]) => {
-      const options = values._options || {};
-      const open = this.openIds.has(id);
-      // DeepSeek 官方 API：没有 ComfyUI 图，配置的是 Key / 地址 / 模型
-      const fields = id === "deepseek-api"
-        ? this.deepseekFields(values)
-        : this.textFields(values, options);
-      return `
-        <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}">
-          <button class="wf-accordion-head" type="button">
-            <svg class="tiny"><use href="#i-sparkle"/></svg>
-            <span>${escapeHtml(values._name || id)}</span>
-            ${values._available === false
-              ? `<em class="wf-off-badge" title="${escapeHtml(values._reason || "当前实例缺少节点或模型")}">当前实例不可用</em>`
-              : ""}
-            <svg class="tiny"><use href="#i-chevron"/></svg>
-          </button>
-          ${values._available === false
-            ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}</p>`
-            : ""}
-          <div class="wf-accordion-body ${open ? "" : "hidden"}">${fields}</div>
-        </div>`;
-    }).join("");
+    // 按模型系列分组（DeepSeek / Qwen3-VL / Gemma…），和别的参数页保持同一种分类
+    const grouped = new Map();
+    entries.forEach(([id, values]) => {
+      const family = WFFamily.familyOf({ id, name: values._name, model: values._model, kind: "llm" });
+      if (!grouped.has(family.key)) grouped.set(family.key, { ...family, items: [] });
+      grouped.get(family.key).items.push([id, values]);
+    });
+    box.innerHTML = [...grouped.values()]
+      .sort((a, b) => a.order - b.order)
+      .map((group) => `
+        <div class="wf-group">
+          <div class="wf-group-head"><span>${escapeHtml(group.label)}</span><em>${group.items.length}</em></div>
+          <div class="wf-group-body">${group.items.map(([id, values]) => this.accordionItem(id, values)).join("")}</div>
+        </div>`).join("");
+    this.bindItems(box);
+  },
 
+  accordionItem(id, values) {
+    const options = values._options || {};
+    const open = this.openIds.has(id);
+    // DeepSeek 官方 API：没有 ComfyUI 图，配置的是 Key / 地址 / 模型
+    const fields = id === "deepseek-api"
+      ? this.deepseekFields(values)
+      : this.textFields(values, options);
+    return `
+      <div class="wf-accordion-item ${open ? "open" : ""}" data-id="${escapeHtml(id)}">
+        <button class="wf-accordion-head" type="button">
+          <svg class="tiny"><use href="#i-sparkle"/></svg>
+          <span>${escapeHtml(values._name || id)}</span>
+          ${values._available === false
+            ? `<em class="wf-off-badge" title="${escapeHtml(values._reason || "当前实例缺少节点或模型")}">当前实例不可用</em>`
+            : ""}
+          <svg class="tiny"><use href="#i-chevron"/></svg>
+        </button>
+        ${values._available === false
+          ? `<p class="wf-note wf-off-note">${escapeHtml(values._reason || "当前实例缺少节点或模型")}</p>`
+          : ""}
+        <div class="wf-accordion-body ${open ? "" : "hidden"}">${fields}</div>
+      </div>`;
+  },
+
+  bindItems(box) {
     $$(".wf-accordion-head", box).forEach((head) => {
       head.addEventListener("click", () => {
         const item = head.closest(".wf-accordion-item");
