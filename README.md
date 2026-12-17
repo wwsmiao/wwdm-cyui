@@ -9,7 +9,9 @@
 ## 功能
 
 - **三种视图**：卡片流（浏览作品）、无限画布（节点连线创作）、文本（提示词模式），切换不丢输入
-- **工作流接入**：Qwen-Image 2.1 文生图 / 文生图 LoRA / 图生图（LoRA）/ 图片编辑 / Turbo 图片编辑 / 局部重绘、Breeze TTS 2 声音设计 / 声音克隆（音频）、Krea2 Turbo 文生图、MiniMax H3 文生 / 首帧 / 尾帧 / 首尾帧 / 多参考生视频、FastH3 首帧 / Omni 多参考生视频（8 步蒸馏）、Wan 2.2 5B 文生/图生视频、Z-Image Turbo 文生图与图生图、TTP + SeedVR2 高清放大、SD1.5 局部重绘
+- **工作流接入**：Qwen-Image 2.1 文生图 / 文生图 LoRA / 图生图（LoRA）/ 图片编辑 / Turbo 图片编辑 / 局部重绘、Breeze TTS 2 声音设计 / 声音克隆（音频）、Krea2 Turbo 文生图 / 图生图、MiniMax H3 文生 / 首帧 / 尾帧 / 首尾帧 / 多参考生视频、FastH3 首帧 / Omni 多参考生视频（8 步蒸馏）、Wan 2.2 5B 文生/图生视频、Z-Image Turbo 文生图与图生图、TTP + SeedVR2 高清放大、**SeedVR2 3B 视频放大（放大倍数 + 试跑秒数，保留音轨）**、SD1.5 局部重绘
+- **工作流分类**：设置里图片 / 视频 / 音频 / 提示词四类参数与创作台、画布的工作流下拉都按模型系列分组（Qwen-Image 2.1 / MiniMax H3 / FastH3 / Wan 2.2 / Z-Image / Krea2 / SeedVR2 / Breeze TTS / DeepSeek / Qwen3-VL / Gemma）
+- **视频放大**：创作台（视频模式）、画布视频节点、作品卡片弹窗「画面修复 → 视频放大」都能用；放大倍数 1–4 倍 + 试跑秒数（0 = 整段，N = 从 0 秒起只放大前 N 秒）
 - **音频生成**：图片 / 视频 / 音频 / 提示词四种生成类型；声音设计用音色描述控制嗓音，声音克隆给一段参考音频 + 逐字稿即可复刻音色，成品是可直接播放的音频作品
 - **局部重绘**：作品卡片或画布节点上涂遮罩，只重画选中区域；弹窗里可临时改负面提示词、重绘幅度、遮罩外扩
 - **纯 Python 工作流**：网格拼接（多图按 a×b 原画质拼接）、视频尾帧提取（取视频最后一帧存成新图片），都不走 ComfyUI
@@ -19,12 +21,11 @@
 - **AI 助手**：提示词润色、单图反推、图片编辑指令、Agent 对话（支持 DeepSeek 官方 API）；
   对话可直接拖入 / 选择文档（txt、md、docx、pdf、csv、json、srt…），后端抽成纯文本随消息发给模型，剧本动辄几万字也不用手动粘贴；
   对话历史本地 + 服务端各存一份（`data/agent_history.json`），刷新、清缓存、换浏览器都不会丢；
-  对话历史本地 + 服务端各存一份（`data/agent_history.json`），刷新、清缓存、换浏览器都不会丢；
-  对话可直接拖入 / 选择文档（txt、md、docx、pdf、csv、json、srt…），后端抽成纯文本随消息发给模型，剧本动辄几万字也不用手动粘贴
+  输入框上方点 Skills 可直接指定技能（或选「自动判断」），选中后技能名显示在输入框上方，发送时自动带上执行指令
 - **技能库**：Agent 可调用 `skills/<id>/SKILL.md` 里的成套流程；支持「套件」——多个环节技能用 frontmatter
   `includes` 归到一个总技能下，界面上只显示一张卡片、Agent 系统提示里也只占一行；
   例如 `studio-film`（一条龙短剧制片）就收了 7 个环节：大纲 / 角色 / 美术 / 剧本 / 站位 / 分镜 / 角色参考图；
-  设置 → 技能里可启停、从 GitHub 导入；设置 → AI Agent 里可调「工具调用轮次上限」（默认 12，用满会先收尾汇报而不是中断）
+  设置 → 技能里按两列卡片展示，可启停、从 GitHub 导入；设置 → AI Agent 里可调「工具调用轮次上限」（默认 12，用满会先收尾汇报而不是中断）
 - **一条龙出片**：给剧本 → 改编大纲 → 角色/美术/剧本 → 站位分镜 → 出角色与场景图 → 逐镜出视频 → 合成成片。
   Agent 用 `wait_tasks` 等生成完成、按有无首帧自动选文生/首帧工作流，最后 `compose_video` 调本地 ffmpeg 拼成一条作品
 - **素材与作品**：图库、资产库、项目分组、按原图重新生成、批量下载/删除
@@ -38,7 +39,8 @@
 | Python | 3.10+，3.12 实测 |
 | ComfyUI | ≥ 0.44（Qwen-Image 2.1、MiniMax H3、ResolutionSelector、SaveImageAdvanced 都是内置节点，版本太老会提示缺节点），本机或远程均可 |
 | 显存 | 视模型而定：Qwen-Image 2.1 int8 约 12G，MiniMax H3 pruned 约 16G+ |
-| ffmpeg | 可选，「视频尾帧」功能需要（放在 `PATH` 里，或用环境变量 `FFMPEG_BIN` 指定路径） |
+| ffmpeg | 可选，「视频尾帧」「视频合成」功能需要（放在 `PATH` 里，或用环境变量 `FFMPEG_BIN` 指定路径） |
+| 显存（视频放大） | SeedVR2 3B 视频放大较吃显存：512 分块 + 时序切片可跑在 12G 卡上，长视频请开「试跑秒数」先验证 |
 
 ## 安装
 
@@ -64,17 +66,19 @@ python app.py
 
 ## 插件与模型
 
-本项目只需要三个自定义节点包，其余都是 ComfyUI 内置节点：
+本项目只需要**四个**自定义节点包（缺了对应工作流会被标为「当前实例不可用」），其余都是 ComfyUI 内置节点：
 
 | 节点包 | 用途 | 地址 |
 |---|---|---|
-| ComfyUI-SeedVR2 Video Upscaler | SeedVR2 高清放大 / 二采 | <https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler> |
+| ComfyUI-SeedVR2 Video Upscaler | SeedVR2 高清放大 / 二采 / 3B 视频放大 | <https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler> |
 | ComfyUI TTP Toolset | 图片分块批处理（配合放大） | <https://github.com/TTPlanetPig/ComfyUI_TTP_Toolset> |
 | Qwen-Image 2.1 Viggle Turbo | Viggle 6 步加速 | <https://github.com/RiverSide71/Qwen-Image-2.1-viggle-turbo> |
+| ComfyUI Breeze TTS 2 | Breeze TTS 2 语音合成（声音设计 / 声音克隆） | <https://github.com/Saganaki22/ComfyUI-Breeze-TTS-2> |
 | ComfyUI-Manager（推荐） | 一键安装 / 更新节点与缺失模型 | <https://github.com/ltdrdata/ComfyUI-Manager> |
 
-模型按目录分六类（diffusion_models / text_encoders / vae / loras / checkpoints / SEEDVR2），
-完整清单、文件名、放置路径和来源仓库都在应用内 **设置 → 项目清单** 里，由工作流自动扫描生成，
+模型按目录分七类（diffusion_models / text_encoders / vae / loras / checkpoints / SEEDVR2 / TTS），
+**只列本项目工作流实际用到的文件**（由工作流图自动扫描生成，不是全量模型表），
+完整清单、文件名、放置路径和来源仓库都在应用内 **设置 → 项目清单** 里，
 可以直接复制下载链接，也能看到当前连接的实例还缺哪个文件。
 
 主要来源仓库：
@@ -88,24 +92,27 @@ python app.py
 - Z-Image Turbo：<https://modelscope.cn/models/Comfy-Org/z_image_turbo>
 - Gemma 4：<https://modelscope.cn/models/Comfy-Org/gemma-4>
 - Qwen-Image 2.1 Viggle Turbo LoRA：<https://modelscope.cn/models/Viggle/Qwen-Image-2.1-viggle-turbo>
-- SeedVR2 权重：<https://modelscope.cn/models/numz/SeedVR2_comfyUI>
+- SeedVR2 权重（含 3B 视频放大的 int8 版）：<https://modelscope.cn/models/numz/SeedVR2_comfyUI>
 - SD1.5 inpaint（diffusers 格式，需转单文件）：<https://modelscope.cn/models/AI-ModelScope/stable-diffusion-inpainting>
+
+> 自备文件（Krea2、自研 LoRA 等没有公开地址的）不进清单，避免列出一堆点不开的条目。
 
 ## 目录结构
 
 ```
-app.py                Flask 入口（默认 7860 端口）
+app.py                Flask 入口（默认 7860 端口，支持 PORT 环境变量）
 config.py             路径、默认参数、比例与分辨率表
-api/                  HTTP 接口（作品、生成、素材、设置、Agent…）
+api/                  HTTP 接口（作品、生成、素材、设置、Agent、项目清单…）
 core/                 业务核心：任务调度、ComfyUI 客户端、实例探测、模型名解析、
-                      工作流装配、图片处理、网格拼接、素材库、监控
+                      工作流装配、图片处理、网格拼接、素材库、监控、项目清单
 workflows/            每个 ComfyUI 工作流一个模块 + graphs/ 下的工作流图
 skills/               技能库：每个技能一个目录，含 SKILL.md 与 references/（Agent 按需查阅）
 core/docs.py          文档抽取：txt/md/docx/pdf/csv… → 纯文本（docx 用 zip+xml，PDF 用 pypdf）
 core/video_concat.py  多段视频按顺序拼成成片（ffmpeg：先归一分辨率/帧率/音轨，再 concat -c copy）
-core/docs.py          文档抽取：txt/md/docx/pdf/csv… → 纯文本（docx 用 zip+xml，PDF 用 pypdf）
+core/manifest.py      项目清单：从工作流图扫出插件与模型，配来源表（仓库/目录/说明/是否可选）
 templates/index.html  单页界面
-static/css|js         样式与模块化前端（composer / canvas / card-menu / mask-editor …）
+static/css|js         样式与模块化前端（composer / canvas-composer / card-menu / mask-editor /
+                      wf-family 工作流分类 / manifest 项目清单 …）
 data/                 项目、作品、设置（不入库）
 ```
 
@@ -118,6 +125,9 @@ data/                 项目、作品、设置（不入库）
 ## 几个已知要点
 
 - **局部重绘必须 `denoise = 1.0`**：`VAEEncodeForInpaint` 会先把遮罩区填灰再编码，调小会留灰块
+- **SeedVR2 视频放大固定 1 步 / CFG 1**：`steps`、`denoise` 被误存成其它值会直接报 KSampler 校验失败；设置里改回 1 即可。
+  放大倍率（1–4）与试跑秒数（0 = 整段，N = 从 0 秒起只放大前 N 秒）在创作台 / 画布 / 卡片弹窗里调，不在设置页
+- **视频任务的产出只收 `type=output`**：LoadVideo 的预览条目（`type=input`）不会被当成成品落盘，避免多存一份原片
 - **换实例后改设置里的模型**：不同实例的模型文件名常常不一致（量化后缀、子目录、大小写）。模型字段（UNet / CLIP / VAE / 音频 VAE / 加速 LoRA / LoRA 槽位 / SeedVR2 等）都能在「设置 → 图片参数 / 视频参数」里改；
   打开设置时会按本机清单自动对上同名模型并提示「已按本机同名模型自动对应」，确认后点保存即写回；提交时还会再对一次，映射不到的 LoRA 跳过并提示
 - **远程实例偶尔读超时**：轮询已做容错；排队中的任务在作品卡上点「找回」会重新挂上进度
@@ -125,7 +135,7 @@ data/                 项目、作品、设置（不入库）
 
 ## 版本
 
-当前版本 `1.1.0`，ComfyUI 适配 ≥ 0.44。
+当前版本 `1.2.0`，ComfyUI 适配 ≥ 0.44。
 
 ## 反馈
 

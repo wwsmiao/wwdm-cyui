@@ -42,14 +42,25 @@ PACKS = {
         "install": "git clone https://github.com/RiverSide71/Qwen-Image-2.1-viggle-turbo",
         "purpose": "Viggle 6 步加速（ViggleTurboLora / ViggleTurboSigmas 节点）",
     },
+    "custom_nodes.ComfyUI-Breeze-TTS-2": {
+        "id": "breeze-tts",
+        "name": "ComfyUI Breeze TTS 2",
+        "repo": "https://github.com/Saganaki22/ComfyUI-Breeze-TTS-2",
+        "install": "git clone https://github.com/Saganaki22/ComfyUI-Breeze-TTS-2",
+        "purpose": "Breeze TTS 2 语音合成（声音设计 / 声音克隆，音频参数里的 Breeze 工作流）",
+    },
 }
 
 # 拿不到 python_module（实例离线）时，按节点名兜底
 PACK_BY_NODE = {
     "SeedVR2LoadDiTModel": "seedvr2", "SeedVR2LoadVAEModel": "seedvr2",
-    "SeedVR2VideoUpscaler": "seedvr2",
+    "SeedVR2VideoUpscaler": "seedvr2", "SeedVR2Preprocess": "seedvr2",
+    "SeedVR2Conditioning": "seedvr2", "SeedVR2PostProcessing": "seedvr2",
+    "SeedVR2TemporalChunk": "seedvr2", "SeedVR2TemporalMerge": "seedvr2",
     "TTP_Image_Assy": "ttp", "TTP_Image_Tile_Batch": "ttp", "TTP_Tile_image_size": "ttp",
     "ViggleTurboLora": "viggle", "ViggleTurboSigmas": "viggle",
+    "BreezeTTS2LoadModel": "breeze-tts", "BreezeTTS2VoiceClone": "breeze-tts",
+    "BreezeTTS2VoiceDesign": "breeze-tts",
 }
 
 RECOMMENDED = [{
@@ -68,7 +79,10 @@ MS = "https://modelscope.cn/models/"
 # ---------- 模型来源 ----------
 # 按文件名前缀匹配；folder 是放进 ComfyUI/models/ 下的哪个目录
 CATALOG = [
-    # Qwen-Image 2.1
+    # Qwen-Image 2.1（含旧版 2.0 工作流的 qwen_image_vae.safetensors）
+    {"prefixes": ("qwen_image_vae",),
+     "folder": "vae", "repo": MS + "Comfy-Org/Qwen-Image-2.1",
+     "note": "Qwen-Image 旧版 VAE（Qwen-Image 2.0 工作流用）；2.1 用 qwen_image_2.1_vae_bf16"},
     {"prefixes": ("qwen_image_2.1_int8_convrot", "qwen_image_2.1_turbo_int8_convrot",
                   "qwen_image_2.1_bf16", "qwen_image_2.1_turbo_bf16"),
      "folder": "diffusion_models", "repo": MS + "Comfy-Org/Qwen-Image-2.1",
@@ -140,7 +154,10 @@ CATALOG = [
     # SeedVR2
     {"prefixes": ("seedvr2_ema_3b", "seedvr2_ema_7b", "ema_vae_fp16"),
      "folder": "SEEDVR2", "repo": MS + "numz/SeedVR2_comfyUI",
-     "note": "放大模型 + 配套 VAE；3B 省显存，7B 更清晰"},
+     "note": "SeedVR2 放大模型 + 配套 VAE；3B 省显存，7B 更清晰"},
+    {"prefixes": ("seedvr2_3b_int8_convrot",),
+     "folder": "diffusion_models", "repo": MS + "numz/SeedVR2_comfyUI",
+     "note": "SeedVR2 3B 视频放大的 int8 量化版（放在 models/diffusion_models，配 ema_vae_fp16）"},
 ]
 
 
@@ -148,7 +165,7 @@ def folder_of(kind: str) -> str:
     return {
         "ckpt": "checkpoints", "unet": "diffusion_models", "clip": "text_encoders",
         "vae": "vae", "lora": "loras", "upscale": "upscale_models",
-        "seedvr2_dit": "SEEDVR2", "seedvr2_vae": "SEEDVR2",
+        "seedvr2_dit": "SEEDVR2", "seedvr2_vae": "SEEDVR2", "breeze_tts": "TTS",
     }.get(kind, "models")
 
 
@@ -193,6 +210,8 @@ def build(workflows, instance=None) -> dict:
                     kind = "lora"
                 elif field in ("model_name",):
                     kind = "upscale"
+                elif field == "model" and cls == "BreezeTTS2LoadModel":
+                    kind = "breeze_tts"
                 elif field == "model" and cls == "SeedVR2LoadDiTModel":
                     kind = "seedvr2_dit"
                 elif field == "model" and cls == "SeedVR2LoadVAEModel":
@@ -209,8 +228,11 @@ def build(workflows, instance=None) -> dict:
         for cls in nodes:
             # object_info 的 python_module 没放进快照，单独补一次（只查自定义节点，量很小）
             if cls not in ("SeedVR2LoadDiTModel", "SeedVR2LoadVAEModel", "SeedVR2VideoUpscaler",
+                           "SeedVR2Preprocess", "SeedVR2Conditioning", "SeedVR2PostProcessing",
+                           "SeedVR2TemporalChunk", "SeedVR2TemporalMerge",
                            "TTP_Image_Assy", "TTP_Image_Tile_Batch", "TTP_Tile_image_size",
-                           "ViggleTurboLora", "ViggleTurboSigmas"):
+                           "ViggleTurboLora", "ViggleTurboSigmas",
+                           "BreezeTTS2LoadModel", "BreezeTTS2VoiceClone", "BreezeTTS2VoiceDesign"):
                 continue
             try:
                 raw = instance.comfy.object_info(cls, timeout=10).get(cls, {})
