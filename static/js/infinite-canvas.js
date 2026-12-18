@@ -1032,11 +1032,8 @@ const Canvas = {
       if (gen.kind === "prompt") return (gen.refs || []).map((ref) => ({ ...ref, auto: false }));
       // 已出结果 → 把结果当素材传给下游；还没出结果 → 传它手动引用的素材
       // 只沿相邻连线传递：A→B→C 时 C 收 B 的素材，不收 A 的
-      // kind 兜底：旧节点可能没写 gen.kind，从结果扩展名判断（.mp4 → video）
-      const resultKind = gen.kind || (gen.results?.[0] || gen.result || "").match(/\.(mp4|webm|mov|mkv|avi)(?:$|\?)/i)
-        ? "video" : (gen.kind || "image");
       const results = (gen.results || (gen.result ? [gen.result] : [])).map((url) => ({
-        source: "project", name: url, kind: resultKind,
+        source: "project", name: url, kind: this.mediaKind(gen, url),
         origin: gen.prompt || node.title, url,
       }));
       if (results.length) return results;
@@ -1046,10 +1043,32 @@ const Canvas = {
     return [{
       source: node.ref?.source || "input",
       name: node.ref?.name || node.name,
-      kind: node.kind,
+      kind: this.mediaKind(node, node.media),
       origin: node.asset?.origin || node.name,
       url: node.media,
     }];
+  },
+
+  /* 一个节点产出的素材是什么类型：按 URL 后缀 / 任务记录判断，而不是信节点声明。
+     节点 kind 是「创作类型」（图片/视频节点），不代表它的结果一定是图：
+     图片节点接了图生视频工作流就会产出 mp4，反过来说视频节点也可能只有一张图。
+     以前直接拿 gen.kind 当素材类型，导致「图片上游 → 视频」被当成视频传下去。 */
+  mediaKind(node, url = "") {
+    const path = String(url || "").toLowerCase();
+    const task = this.nodeTaskOf?.(node);
+    // 1) 结果文件本身就是「是不是视频/音频」的硬证据
+    if (/\.(mp4|webm|mov|mkv|avi|m4v)(\?|$)/.test(path)) return "video";
+    if (/\.(mp3|wav|flac|ogg|m4a|aac)(\?|$)/.test(path)) return "audio";
+    if (/\.(png|jpe?g|webp|bmp|gif)(\?|$)/.test(path)) return "image";
+    // 2) 节点没结果时（还在排队 / 结果没同步）：看它对应的任务类型
+    if (task) {
+      const first = (task.images || [])[0] || "";
+      if (task.kind === "video" || /\.(mp4|webm|mov|mkv|avi)(\?|$)/i.test(first)) return "video";
+      if (task.kind === "audio") return "audio";
+      if (task.kind === "image") return "image";
+    }
+    // 3) 都没有才退回节点声明的类型
+    return node?.kind || node?.gen?.kind || "image";
   },
 
   /* 上游素材 + 节点手动添加的素材，auto 标记用于「智能引用」显示 */
