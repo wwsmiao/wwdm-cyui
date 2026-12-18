@@ -144,19 +144,36 @@ const PromptTemplates = {
   },
 
   async restore() {
+    // 恢复内置：把内置模版的 system / user 刷新为「当前版本的默认内容」——
+    // 用户改过内容也能一键拉回最新；自己新建的模版与功能绑定不动。
+    const defaults = new Map((this.defaults || []).map((tpl) => [tpl.id, tpl]));
     let added = 0;
+    let refreshed = 0;
+    this.data.forEach((item) => {
+      const def = defaults.get(item.id);
+      if (!def) return;
+      const same = item.system === def.system && item.user === def.user && item.name === def.name;
+      if (same) return;
+      item.name = def.name;
+      item.system = def.system;
+      item.user = def.user;
+      item.builtin = true;
+      refreshed += 1;
+    });
     this.defaults.forEach((tpl) => {
       if (this.data.some((item) => item.id === tpl.id)) return;
       this.data.push({ ...tpl });
       added += 1;
     });
-    if (!added) {
-      toast("内置模版都在");
+    if (!added && !refreshed) {
+      toast("内置模版已是最新");
       return;
     }
     this.render();
     this.schedule(0);
-    toast(`已恢复 ${added} 个内置模版`);
+    toast(refreshed
+      ? `已把 ${refreshed} 个内置模版刷新为最新默认内容${added ? `，并补回 ${added} 个` : ""}`
+      : `已恢复 ${added} 个内置模版`);
   },
 
   schedule(delay = 500) {
