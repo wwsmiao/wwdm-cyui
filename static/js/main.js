@@ -109,30 +109,69 @@ async function initSettings() {
   });
 
   /* 更新指令：路径按本机填好（/api/about），用户改过的就不再覆盖 */
-  const UPDATE_FALLBACK_APP = "G:////wwdm-cyui////wwdm-cyui【这里改成你的 CYUI 软件安装路径】";
-  const UPDATE_FALLBACK_COMFY = "G:////wwdm-cyui////ComfyUI【这里改成你的 ComfyUI 根目录】";
-  const UPDATE_FALLBACK_PY = "G:////wwdm-cyui////python312////python.exe【这里改成启动 ComfyUI 的 python 路径】";
+  const UPDATE_FALLBACK_APP = "G:/wwdm-cyui/wwdm-cyui【这里改成你的 CYUI 软件安装路径】";
+  const UPDATE_FALLBACK_COMFY = "G:/wwdm-cyui/ComfyUI【这里改成你的 ComfyUI 根目录】";
+  const UPDATE_FALLBACK_PY = "G:/wwdm-cyui/python312/python.exe【这里改成启动 ComfyUI 的 python 路径】";
+  const UPDATE_FALLBACK_APP_PY = "G:/wwdm-cyui/wwdm-cyui/.venv/Scripts/python.exe【这里改成运行 CYUI 的 python 路径】";
+  const REPO = "https://github.com/wwsmiao/wwdm-cyui";
 
-  const updateCodeText = (appDir) => `请为我更新这个仓库的代码 https://github.com/wwsmiao/wwdm-cyui 到我的软件，路径为：${appDir}
+  /* 软件本体更新：只覆盖程序文件，不碰数据/作品/自定义技能；兼容 git 仓库与压缩包两种安装方式 */
+  const updateCodeText = (appDir, appPy, comfyDir) => `请帮我把 CYUI 创作台更新到这个仓库的最新版：${REPO}
+我的 CYUI 安装目录：${appDir}
+运行 CYUI 的 Python（没有可留空，我会自己判断）：${appPy}
+我的 ComfyUI 根目录（只用来确认配置，更新软件时不要动它）：${comfyDir}
 
-要求：
-1. 动手前先备份 data 目录，并记下 workflows/ 与 skills/ 下我改过的文件；
-2. 只覆盖程序文件（app.py、api/、core/、static/、templates/、workflows/、skills/ 与依赖清单），
-   不要删除或覆盖 data/、static/outputs/、我的项目与作品；
-3. 依赖有变化就装（缺 Python 包时告诉我用哪个解释器）；
-4. 更新完重启软件，确认首页能打开、AI 对话能正常回话；
-5. 最后汇报：拉到的提交号、改了哪些文件、有没有冲突或需要我手动处理的。`;
+执行要求：
+1. 先确认安装目录里确实有 app.py 与 core/ 目录，没有就停下来问我，别改错目录。
+2. 更新前先备份：把 data/ 整目录复制到 data.bak-日期时间/；记录 workflows/ 与 skills/ 下我手动改过的文件（git diff --stat 有输出的）。
+3. 拉取代码，二选一：
+   - 目录是 git 仓库：先 git status 看是否有我的未提交改动，有就先 stash（或 commit）再 git fetch + git reset --hard origin/main；
+   - 不是 git 仓库：下载仓库 main 分支压缩包解压，只把程序文件覆盖过去。
+4. 只覆盖程序文件：app.py、config.py、requirements.txt、api/、core/、static/、templates/、workflows/、skills/。
+   绝对不要删除或覆盖：data/、static/outputs/、data.bak-*/、我的项目、作品、设置（data/settings.json 里的 API Key 和路径）、我的自定义技能。
+5. 依赖有变化就装：用上面填的 Python 执行「python -m pip install -r requirements.txt」；
+   前面空着就依次试 安装目录/.venv/Scripts/python.exe、安装目录/venv/Scripts/python.exe，都没有就问我。
+6. 更新完启动或重启 CYUI（默认 7860 端口；如果正在运行的是旧进程，先结束旧进程再启动），
+   打开 http://127.0.0.1:7860 确认首页能打开，并调 /api/about 确认 app_dir 指向我的安装目录。
+7. 最后汇报：更新到的提交号（或压缩包版本）、改了哪些文件、git 有没有冲突、依赖装没装、有没有需要我手动处理的。
+全程不要动我的 ComfyUI 目录，也不要用 manage/update 脚本之外的方式去改 data/ 里的内容。`;
 
-  const updateDepsText = (comfyDir, pyPath) => `根据这个 https://github.com/wwsmiao/wwdm-cyui 仓库，配置好该仓库所需要的所有模型、插件和依赖，我的 comfyui 根目录为：${comfyDir}，该 comfyui 使用的 python 路径为：${pyPath}
+  /* 插件/模型/依赖配置：以仓库的「项目清单」为准，按清单逐个补齐，适配不同的 ComfyUI 布局 */
+  const updateDepsText = (comfyDir, pyPath, appPy, appDir) => `请根据 ${REPO} 仓库里的项目清单，帮我把我的 ComfyUI 环境配置好，需要的插件、模型和 Python 依赖都补齐。
 
-要求：
-1. 先读仓库里的项目清单（core/manifest.py 生成的清单，或软件里「设置 → 项目清单」的内容），
-   按清单逐项核对 ComfyUI/custom_nodes 与 ComfyUI/models 下对应文件是否齐全；
-2. 缺的节点从清单里的仓库地址 clone 到 custom_nodes（装完记得装它自己的 requirements）；
-3. 缺的模型按清单里的下载地址放到对应 models 子目录，文件名与清单保持一致；
-4. Python 依赖用上面这个 python 执行 pip install，装完重启 ComfyUI；
-5. 全程不要删我已有的节点和模型；同名文件先备份再覆盖；
-6. 最后给我一份清单：缺了什么、补了什么、哪些必须我手动下载（要登录或网盘的）。`;
+我的环境：
+- ComfyUI 根目录：${comfyDir}（里面应有 main.py、custom_nodes/、models/；如果这层是上面还有一层，请自己进到含 main.py 的那层）
+- 启动 ComfyUI 的 Python：${pyPath}
+- CYUI 软件目录：${appDir}（只用来读清单，不要改它）
+- 运行 CYUI 的 Python：${appPy}
+
+第一步：先核对清单，不要凭印象装
+- 读 ${REPO} 里的 core/manifest.py（或运行中的软件「设置 → 项目清单」/ GET /api/about 所在服务 的 /api/manifest），
+  拿到「自定义节点包」和「模型」两组清单；清单里每个条目都有仓库地址、放置目录和用途。
+- 先在 custom_nodes/ 下看已装了哪些节点包（按目录名或 git remote -v 判断），在 models/ 下按清单的 folder 逐项查文件是否存在；
+  只补缺的，已经有的不要重复下载。
+
+第二步：按清单补齐
+- 节点包：缺的用 git clone 到 ComfyUI/custom_nodes/<仓库名>；装完进入它目录用上面的 Python 执行
+  「python -m pip install -r requirements.txt」（若没有 requirements 跳过）。已有同名目录不要删，先 git pull 即可。
+- 模型：严格按清单的 folder（diffusion_models / text_encoders / vae / loras / checkpoints / SEEDVR2）放到
+  ComfyUI/models/<folder>/ 下，文件名与清单保持一致。清单里的仓库地址（魔搭 / HuggingFace）都能下载；
+  如果某个文件仓库里没有或需要登录，把它的文件名与地址记下来让我手动下载，不要卡住其它文件。
+- 大文件下载给你我的建议：网络不好就用 hf-mirror.com 镜像或魔搭；下载完核对文件大小不为 0。
+- 不同显存换量化版：清单 note 里写了同系列替代（如 nvfp4 / int8_convrot / fp16），如果显存不够，
+  按 note 里的建议换成小一点的版本，并同步更新对应工作流设置里的模型名（设置 → 图片参数 / 视频参数）。
+- Python 依赖：插件各自的 requirements.txt 用上面的 Python 安装；如果 ComfyUI 自己缺依赖，
+  用同一个 Python 装，不要混用系统的其它 python。
+- 清单里的「推荐 ComfyUI-Manager」可以顺手装（已有就跳过）。
+
+第三步：自检
+- 在 ComfyUI 机器上请求 http://127.0.0.1:8188/object_info 确认清单里的自定义节点都出现了；
+  再到 CYUI 的「设置 → 项目清单」点「重新读取」，确认每个节点包显示「已安装」、每个模型显示「实例已有」。
+- 重启 ComfyUI，确认能正常启动、没有节点导入报错。
+
+第四步：汇报
+- 列出：缺了什么、补了什么（节点包 / 模型 / pip 包）、哪些需要我手动下载（附文件名和地址）、
+  还有哪些没对上（例如版本不兼容）。全程不要删除我已有的节点和模型；同名文件冲突时先备份再覆盖。`;
 
   let updateInfo = null;
   const fillUpdatePrompts = async (force = false) => {
@@ -149,9 +188,10 @@ async function initSettings() {
     const appDir = (updateInfo?.app_dir || "").trim() || UPDATE_FALLBACK_APP;
     const comfyDir = (updateInfo?.comfy_dir || "").trim() || UPDATE_FALLBACK_COMFY;
     const pyPath = (updateInfo?.comfy_python || "").trim() || UPDATE_FALLBACK_PY;
+    const appPy = (updateInfo?.app_python || "").trim() || UPDATE_FALLBACK_APP_PY;
     // 用户改过（dataset.edited）就不再动，避免每次进设置把人家填的路径冲掉
-    if (force || !codeBox.dataset.edited) codeBox.value = updateCodeText(appDir);
-    if (force || !depsBox.dataset.edited) depsBox.value = updateDepsText(comfyDir, pyPath);
+    if (force || !codeBox.dataset.edited) codeBox.value = updateCodeText(appDir, appPy, comfyDir);
+    if (force || !depsBox.dataset.edited) depsBox.value = updateDepsText(comfyDir, pyPath, appPy, appDir);
   };
   ["updateCodeText", "updateDepsText"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", (event) => {

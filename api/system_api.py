@@ -48,6 +48,7 @@ def about_info():
     更新指令里要把路径写死给 AI 助手用，所以这里尽量按本机实际存在的文件猜，
     猜不到就给空字符串，前端会退回示例路径 + 「改成你的路径」占位。
     """
+    import sys
     from pathlib import Path
 
     from config import BASE_DIR
@@ -77,6 +78,8 @@ def about_info():
         "app_dir": str(BASE_DIR),
         "comfy_dir": comfy_dir,
         "comfy_python": comfy_python,
+        # 软件自己的 Python（更新指令里连 pip install -r requirements.txt 用）
+        "app_python": str(Path(sys.executable).resolve()) if sys.executable else "",
         "repo": "https://github.com/wwsmiao/wwdm-cyui",
         "comfy_version": "推荐 > 0.44.0",
     })

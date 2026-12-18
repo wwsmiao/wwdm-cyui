@@ -115,13 +115,17 @@ CATALOG = [
     # MiniMax H3
     {"prefixes": ("MiniMax_H3_Ref2VA", "MiniMax_H3_FL2VA", "minimax_h3_ref2va", "minimax_h3_fl2va"),
      "folder": "diffusion_models", "repo": MS + "Comfy-Org/MiniMax-H3",
-     "note": "仓库里同时有 bf16 / int8_convrot / pruned 等版本，按显存挑；工作流默认写的是 nvfp4 版"},
+     "note": "仓库里同时有 bf16 / int8_convrot / pruned 等版本，按显存挑；nvidia 卡用 nvfp4 版，"
+             "其它显卡选 int8_convrot / bf16 版（名字里带 Minimax_H3_xxx_pruned_int8_convrot）"},
     {"prefixes": ("qwen3vl_32b_minimax_h3",),
      "folder": "text_encoders", "repo": MS + "Comfy-Org/MiniMax-H3",
      "note": "MiniMax H3 的 32B 文本编码器（nvfp4_awq 最省显存）"},
-    {"prefixes": ("minimax_h3_video_vae", "minimax_h3_audio_vae", "minimax_h3_sol_vae"),
+    {"prefixes": ("minimax_h3_video_vae",),
      "folder": "vae", "repo": MS + "Comfy-Org/MiniMax-H3",
-     "note": "视频 VAE + 音频 VAE，两个都要放"},
+     "note": "MiniMax H3 视频 VAE（fp16 或 int8_convrot）"},
+    {"prefixes": ("minimax_h3_audio_vae",),
+     "folder": "vae", "repo": MS + "Comfy-Org/MiniMax-H3",
+     "note": "MiniMax H3 音频 VAE（fp32）；和视频 VAE 两个都要放"},
     {"prefixes": ("minimax_h3_ref2v_turbo", "minimax_h3_fl2v_turbo"),
      "folder": "loras", "repo": MS + "Comfy-Org/MiniMax-H3",
      "note": "MiniMax 加速 LoRA（参考生视频 4 步 / 首尾帧 8 步），设置里可关"},
@@ -152,12 +156,16 @@ CATALOG = [
      "note": "SD1.5 inpaint 底模；仓库是 diffusers 格式，需要转单文件，或直接用整合包里的 "
              "512-inpainting-ema.safetensors。也可换 Comfy-Org/stable-diffusion-v1-5-archive 的 v1-5-pruned-emaonly"},
     # SeedVR2
-    {"prefixes": ("seedvr2_ema_3b", "seedvr2_ema_7b", "ema_vae_fp16"),
+    {"prefixes": ("seedvr2_ema_3b", "seedvr2_ema_7b"),
      "folder": "SEEDVR2", "repo": MS + "numz/SeedVR2_comfyUI",
-     "note": "SeedVR2 放大模型 + 配套 VAE；3B 省显存，7B 更清晰"},
-    {"prefixes": ("seedvr2_3b_int8_convrot",),
-     "folder": "diffusion_models", "repo": MS + "numz/SeedVR2_comfyUI",
-     "note": "SeedVR2 3B 视频放大的 int8 量化版（放在 models/diffusion_models，配 ema_vae_fp16）"},
+     "note": "SeedVR2 图片放大模型（放 models/SEEDVR2）；3B 省显存，7B 更清晰，配套 ema_vae_fp16"},
+    {"prefixes": ("ema_vae_fp16",),
+     "folder": "SEEDVR2", "repo": MS + "numz/SeedVR2_comfyUI",
+     "note": "SeedVR2 配套 VAE（放 models/SEEDVR2）"},
+    {"prefixes": ("seedvr2_3b_int8_convrot", "seedvr2_3b_fp16", "seedvr2_3b_fp8_e4m3fn", "seedvr2_3b_nvfp4"),
+     "folder": "diffusion_models", "repo": MS + "Comfy-Org/SeedVR2",
+     "note": "SeedVR2 3B 视频放大（放 models/diffusion_models，配 models/vae/ema_vae_fp16）；"
+             "int8_convrot 省显存、fp16 最好但更大"},
 ]
 
 
@@ -165,7 +173,7 @@ def folder_of(kind: str) -> str:
     return {
         "ckpt": "checkpoints", "unet": "diffusion_models", "clip": "text_encoders",
         "vae": "vae", "lora": "loras", "upscale": "upscale_models",
-        "seedvr2_dit": "SEEDVR2", "seedvr2_vae": "SEEDVR2", "breeze_tts": "TTS",
+        "seedvr2_dit": "SEEDVR2", "seedvr2_vae": "SEEDVR2", "breeze_tts": "breezetts2",
     }.get(kind, "models")
 
 
@@ -305,7 +313,7 @@ def build(workflows, instance=None) -> dict:
     return {"core": CORE, "plugins": plugins, "models": rows, "groups": groups}
 
 
-FOLDER_ORDER = ["diffusion_models", "text_encoders", "vae", "loras", "checkpoints", "SEEDVR2", "upscale_models"]
+FOLDER_ORDER = ["diffusion_models", "text_encoders", "vae", "loras", "checkpoints", "SEEDVR2", "upscale_models", "breezetts2"]
 
 # 目录 → 查「当前实例有没有这个文件」用的节点字段
 FOLDER_SOURCE = {
