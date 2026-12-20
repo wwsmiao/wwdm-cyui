@@ -845,7 +845,8 @@ const AgentTools = {
   /* 只带对生成有意义的参数，别把整个 params 原样吐出来 */
   visibleParams(params) {
     const src = params || {};
-    const keys = ["ratio", "resolution", "batch", "video_ratio", "duration", "quality", "scale", "images_per_task"];
+    const keys = ["ratio", "resolution", "batch", "video_ratio", "duration", "quality", "scale",
+      "megapixels", "preview_seconds", "turbo", "keep_audio", "images_per_task"];
     const out = {};
     keys.forEach((key) => { if (src[key] != null && src[key] !== "") out[key] = src[key]; });
     return out;
@@ -874,7 +875,8 @@ const AgentTools = {
   },
 
   PARAM_KEYS: ["ratio", "resolution", "batch", "custom", "custom_width", "custom_height",
-    "video_ratio", "quality", "duration", "scale"],
+    "video_ratio", "quality", "duration", "scale",
+    "megapixels", "preview_seconds", "turbo", "keep_audio"],
 
   /* 改完画布的统一收尾：存本地 + 立刻推服务端（不等 500ms 防抖）。
      Agent 改完就刷新 / 关页面时，服务端副本不会落后一步。 */
@@ -957,9 +959,10 @@ const AgentTools = {
     Object.entries(raw || {}).forEach(([key, value]) => {
       if (!this.PARAM_KEYS.includes(key)) return;
       if (key === "batch") out[key] = Math.max(1, Math.min(4, Number(value) || 1));
-      else if (["custom_width", "custom_height", "duration"].includes(key)) out[key] = Number(value) || 0;
+      else if (["custom_width", "custom_height", "duration", "preview_seconds"].includes(key)) out[key] = Number(value) || 0;
       else if (["quality", "scale"].includes(key)) out[key] = Number(value) || 1;
-      else if (key === "custom") out[key] = !!value;
+      else if (key === "megapixels") out[key] = Math.max(0.2, Math.min(2, Number(value) || 1));
+      else if (["custom", "turbo", "keep_audio"].includes(key)) out[key] = value === "false" || value === "0" ? false : !!value;
       else out[key] = String(value);
     });
     return out;
@@ -1020,7 +1023,7 @@ const AgentTools = {
         resolutions: ["1k", "1.5k", "2k"],
         batches: window.Composer?.batches || [1, 2, 4],
         video_ratios: window.Composer?.videoRatios || ["16:9", "9:16", "1:1"],
-        note: "图片节点用 ratio/resolution/batch，视频节点用 video_ratio/quality/duration",
+        note: "图片节点用 ratio/resolution/batch，视频节点用 video_ratio/quality/duration；工作流带 run_fields 时用其中的 key（如 megapixels / preview_seconds / turbo / keep_audio），其它参数对它无效",
       },
       hint: allIds.length ? "" : "画布是空的，可以先 create_prompt_node 或 create_gen_node",
     };
@@ -1030,8 +1033,15 @@ const AgentTools = {
         id: wf.id, name: wf.name, kind: wf.kind,
         available: wf.available !== false,
         needs_image: !!wf.needs_image,
+        needs_video: !!wf.needs_video,
         image_optional: !!wf.image_optional,
         images: wf.limits?.images ?? null,
+        videos: wf.limits?.videos ?? null,
+        run_fields: (wf.run_fields || []).map((f) => ({
+          key: f.key, label: f.label, type: f.type, default: f.default,
+          ...(f.min != null ? { min: f.min } : {}), ...(f.max != null ? { max: f.max } : {}),
+          ...(f.step != null ? { step: f.step } : {}),
+        })),
         per_task: wf.images_per_task || 1,
         scale: wf.scale ? { min: wf.scale.min, max: wf.scale.max } : null,
         why_disabled: wf.available === false ? (wf.unavailable_reason || "缺少节点或模型") : "",
@@ -1787,6 +1797,7 @@ const AgentTools = {
   isH3VideoWorkflow(wf, gen) {
     const kind = wf?.kind || gen?.kind || "";
     if (kind !== "video") return false;
+    if (wf?.auto_polish === false) return false;   // 动作迁移这类 prompt 是一句话，不是视频描述
     const id = String(gen?.workflow || wf?.id || "").toLowerCase();
     return id.includes("h3") || id.includes("minimax");
   },
@@ -1823,7 +1834,16 @@ const AgentTools = {
       this.persist(canvas);
       canvas.render();
     }
-    const media = canvas.mediaRefsFor(node_id).filter((ref) => (ref.kind || "image") === "image");
+    const allMedia = canvas.mediaRefsFor(node_id);
+    const media = allMedia.filter((ref) => (ref.kind || "image") === "image");
+    if (wf?.needs_video && !allMedia.some((ref) => (ref.kind || "image") === "video") && !gen.params?.video) {
+      return {
+        ok: false,
+        node_id,
+        error: `「${wf.name || wf.id}」需要一段输入视频${wf.needs_image ? "（动作 / 镜头 / 背景）" : ""}，这个节点还没有视频素材`,
+        fix: "把视频作品用 attach_media 挂到节点上（urls 传 /api/output/...mp4），出图的视频节点也可以直接连线过来",
+      };
+    }
     if (wf?.needs_image && !media.length && !gen.params?.image) {
       const need = Math.max(1, Number(wf.images_per_task) || 1);
       // 连着上游但上游还没出图：这才是「看着挂了、其实没图」，得说清楚

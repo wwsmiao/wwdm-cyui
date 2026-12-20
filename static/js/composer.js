@@ -95,6 +95,17 @@ const Composer = {
     return parts.join(" · ");
   },
 
+  /* run_fields 滑杆的已填充进度（和 quality / duration 滑块同一种观感） */
+  syncRunRanges() {
+    $$("#runFields input[type=range]").forEach((el) => {
+      const min = Number(el.min);
+      const max = Number(el.max);
+      const v = Number(el.value);
+      const pct = max > min ? ((v - min) / (max - min)) * 100 : 0;
+      el.style.setProperty("--fill", `${Math.max(0, Math.min(100, pct))}%`);
+    });
+  },
+
   /* 工作流决定的可用参数：图生图/图生视频的尺寸与张数由参考图决定，提示词模式只要功能选择 */
   applyWorkflowCapabilities() {
     const wf = this.currentWorkflow();
@@ -148,6 +159,23 @@ const Composer = {
       pRange.value = raw;
       $("#previewValue").textContent = raw > 0 ? `${raw} 秒` : "整段";
     }
+    // 工作流专属的每次生成参数（run_fields：滑杆 / 开关），如动作迁移的像素预算 / 处理秒数 / Turbo / 原声
+    const runFields = WFFamily.runFields(wf);
+    const runBox = $("#runFields");
+    if (runBox) {
+      runBox.hidden = !runFields.length;
+      if (runFields.length) {
+        runFields.forEach((field) => {
+          const cur = State.params[field.key];
+          if (cur === undefined || cur === null || cur === "") State.params[field.key] = field.default;
+        });
+        runBox.innerHTML = WFFamily.runHtml(runFields, State.params, "run_");
+        this.syncRunRanges();
+      } else {
+        runBox.innerHTML = "";
+      }
+    }
+    $("#durationField")?.classList.toggle("disabled", runFields.length > 0);
 
     const chip = $("#paramsChip");
     chip.classList.toggle("locked", locked);
@@ -167,6 +195,9 @@ const Composer = {
     } else if (audio) {
       notice.hidden = false;
       notice.textContent = `${wf.name || "当前工作流"}：输出音频，没有尺寸与张数；音色描述、采样参数在 设置 → 音频参数 里调。`;
+    } else if (runFields.length) {
+      notice.hidden = false;
+      notice.textContent = `${wf.name || "当前工作流"}：只开放 ${runFields.map((field) => field.label).join(" / ")}；比例 / 分辨率 / 张数由源视频与参数自动决定。`;
     } else if (locked) {
       const reasons = [];
       if (!size) reasons.push("输出尺寸与参考图一致");
@@ -225,12 +256,27 @@ const Composer = {
         text = `参考音频：${audios[0].origin || audios[0].name}（音色取自这段音频，逐字稿在 设置 → 音频参数 里改）。`;
       }
     } else if (wf.needs_video) {
-      // 视频放大这类：只吃一段输入视频，不吃图、不写提示词
       const videos = State.references.filter((ref) => (ref.kind || "image") === "video");
-      text = videos.length
-        ? `输入视频：${videos[0].origin || videos[0].name}（输出按设置的倍数放大，保留原音轨${
-          Number(State.params.preview_seconds || 0) > 0 ? `；试跑只放前 ${Number(State.params.preview_seconds)} 秒` : ""}）。`
-        : `「${wf.name}」需要一段输入视频：点左上角「参考图」或把视频文件拖进来，再调好放大倍数。`;
+      const images = State.references.filter((ref) => (ref.kind || "image") === "image");
+      if (wf.needs_image) {
+        // 动作迁移：源视频（动作 / 镜头 / 背景）+ 一张角色图，提示词写「要替换谁」
+        const need = [];
+        if (!videos.length) need.push("一段源视频");
+        if (!images.length) need.push("一张角色图");
+        if (need.length) {
+          text = `「${wf.name}」需要 ${need.join(" + ")}：点左上角「参考图」把视频和图片都加进来，提示词写要替换成谁。`;
+        } else {
+          const sec = Number(State.params.preview_seconds || 0);
+          text = `源视频：${videos[0].origin || videos[0].name} · 角色图：${images[0].origin || images[0].name}（提示词写要替换谁，例如「穿短款旗袍的人」${
+            sec > 0 ? `；只处理前 ${sec} 秒` : ""}）。`;
+        }
+      } else {
+        // 视频放大这类：只吃一段输入视频，不吃图、不写提示词
+        text = videos.length
+          ? `输入视频：${videos[0].origin || videos[0].name}（输出按设置的倍数放大，保留原音轨${
+            Number(State.params.preview_seconds || 0) > 0 ? `；试跑只放前 ${Number(State.params.preview_seconds)} 秒` : ""}）。`
+          : `「${wf.name}」需要一段输入视频：点左上角「参考图」或把视频文件拖进来，再调好放大倍数。`;
+      }
     } else if (wf.needs_image) {
       const noPrompt = wf.supports_prompt === false;
       const limits = wf.limits || {};
@@ -511,6 +557,16 @@ const Composer = {
         : `输出 = 原视频 × ${factor}（整段）`;
       return;
     }
+    const runFields = WFFamily.runFields(wf);
+    if (runFields.length) {
+      const mp = Number(WFFamily.runValue(WFFamily.runField(wf, "megapixels"), p.megapixels)).toFixed(1);
+      const sec = Number(WFFamily.runValue(WFFamily.runField(wf, "preview_seconds"), p.preview_seconds)) || 0;
+      $("#paramsLabel").textContent = WFFamily.runSummary(wf, p);
+      $("#sizePreview").textContent = sec > 0
+        ? `只迁移前 ${sec} 秒（从 0 秒开始）· 输出分辨率约 ${mp}MP（按源视频比例换算）`
+        : `整段源视频 · 输出分辨率约 ${mp}MP（按源视频比例换算）`;
+      return;
+    }
     if (this.isVideo()) {
       // 视频：比例 + 百万像素画质 + 时长，宽高由尺寸节点计算
       $("#paramsLabel").textContent =
@@ -647,6 +703,31 @@ const Composer = {
       State.params.preview_seconds = value;
       $("#previewValue").textContent = value > 0 ? `${value} 秒` : "整段";
       this.updateLabels();
+    });
+    // run_fields：滑杆（input）+ 开关（click），改完立刻同步标签 / 提示
+    const runBox = $("#runFields");
+    runBox?.addEventListener("input", (event) => {
+      const el = event.target.closest("input[data-run-key]");
+      if (!el) return;
+      const field = WFFamily.runField(this.currentWorkflow(), el.dataset.runKey);
+      if (!field) return;
+      State.params[field.key] = Number(el.value);
+      const out = el.closest(".range-row")?.querySelector("output");
+      if (out) out.textContent = WFFamily.runText(field, el.value);
+      this.syncRunRanges();
+      this.updateLabels();
+      this.updateHint();
+    });
+    runBox?.addEventListener("click", (event) => {
+      const btn = event.target.closest(".switch[data-run-key]");
+      if (!btn) return;
+      const field = WFFamily.runField(this.currentWorkflow(), btn.dataset.runKey);
+      if (!field) return;
+      const next = !WFFamily.runValue(field, State.params[field.key]);
+      State.params[field.key] = next;
+      btn.setAttribute("aria-checked", next ? "true" : "false");
+      this.updateLabels();
+      this.updateHint();
     });
     $("#customWidth").addEventListener("input", (event) => {
       State.params.custom_width = event.target.value;
@@ -1109,15 +1190,19 @@ const Composer = {
         title: "缺少参考图",
         message: workflow.supports_prompt === false
           ? "这个工作流需要一张图片，点左侧「参考图」选一张。"
-          : video
-            ? "图生视频需要一张参考图作为首帧，点左侧「参考图」选一张。"
-            : "当前工作流需要参考图，点左侧「参考图」选一张。",
+          : workflow.needs_video
+            ? "这个工作流需要一张角色参考图（角色图里的人会替换进源视频），点左侧「参考图」选一张。"
+            : video
+              ? "图生视频需要一张参考图作为首帧，点左侧「参考图」选一张。"
+              : "当前工作流需要参考图，点左侧「参考图」选一张。",
       });
     }
     if (workflow.needs_video && !refs.some((ref) => (ref.kind || "image") === "video")) {
       return Dialog.warn({
         title: "缺少输入视频",
-        message: `「${workflow.name}」要把一段视频放大：点左上角素材按钮选一个视频（mp4 / webm / mov），或直接拖进来。`,
+        message: workflow.needs_image
+          ? `「${workflow.name}」需要一段源视频（动作 / 镜头 / 背景）：点左上角素材按钮选一个视频（mp4 / webm / mov），或直接拖进来。`
+          : `「${workflow.name}」要把一段视频放大：点左上角素材按钮选一个视频（mp4 / webm / mov），或直接拖进来。`,
       });
     }
     if (needsAudio && !refs.length) {

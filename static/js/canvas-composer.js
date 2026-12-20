@@ -255,6 +255,8 @@ const CanvasComposer = {
     } else if (state.kind === "prompt") {
       const fn = state.function || this.guessFunction(this.refs());
       label = `功能 · ${this.functionLabel(fn)}`;
+    } else if (state.kind === "video" && WFFamily.runFields(wf).length) {
+      label = WFFamily.runSummary(wf, state.params || {});
     } else if (state.kind === "video") {
       const p = state.params || {};
       label = `视频 · ${p.video_ratio || "16:9"} · ${Number(p.quality ?? 1).toFixed(1)}MP · ${p.duration || 3}秒`;
@@ -510,6 +512,35 @@ const CanvasComposer = {
       this.syncRangeFills();
       return;
     }
+    if (state.kind === "video" && WFFamily.runFields(wf).length) {
+      // 动作迁移这类自带参数的工作流：只开放 run_fields（像素预算 / 处理秒数 / 开关），
+      // 视频比例 / 质量 / 时长由源视频比例与像素预算自动算，统一灰掉
+      const fields = WFFamily.runFields(wf);
+      fields.forEach((field) => {
+        const cur = p[field.key];
+        if (cur === undefined || cur === null || cur === "") p[field.key] = field.default;
+      });
+      box.innerHTML = `
+        ${WFFamily.runHtml(fields, p, "cvRun_")}
+        <div class="field disabled"><label>视频比例</label><div class="choice-row">
+          ${Composer.videoRatios.map((ratio) => `<button class="choice" disabled>${ratio}</button>`).join("")}
+        </div></div>
+        <div class="field disabled"><label>视频质量 <small>百万像素 0.2 – 2.0</small></label>
+          <div class="range-row">
+            <input type="range" min="0.2" max="2" step="0.1" value="1" disabled>
+            <output>1.0</output>
+          </div>
+        </div>
+        <div class="field disabled"><label>视频时长 <small>1 – 15 秒</small></label>
+          <div class="range-row">
+            <input type="range" min="1" max="15" step="1" value="3" disabled>
+            <output>3 秒</output>
+          </div>
+        </div>
+        <p class="hint">宽高按源视频比例 × 像素预算自动算；提示词写「要替换谁」（一句话，套进内置模板）；处理秒数 0 = 整段。</p>`;
+      this.syncRangeFills();
+      return;
+    }
     if (state.kind === "video") {
       box.innerHTML = `
         <div class="field ${sizeOn ? "" : "disabled"}">
@@ -755,7 +786,12 @@ const CanvasComposer = {
     let media = isInpaint ? [] : Canvas.mediaRefsFor(genId).filter((ref) => {
       if (ref.kind === "prompt") return true;
       const kind = ref.kind || "image";
-      if (needsVideo) return kind === "video";
+      if (needsVideo) {
+        if (kind === "video") return true;
+        // 动作迁移这类「源视频 + 角色图」一起要的工作流：图片也留着，上限交给 limits
+        if (wf.needs_image && kind === "image") return true;
+        return false;
+      }
       if (needsAudio && !wf.needs_image) return kind === "audio";
       // 文生视频 / 文生图不吃素材：上游接了图也不要去 prepareRefs（否则会白白往 ComfyUI 传一遍）
       // image_optional 的工作流例外：有图就走图生视频
@@ -787,6 +823,11 @@ const CanvasComposer = {
         isInpaint
           ? "这个节点是局部重绘结果，没有可复用的遮罩图。右键节点选「局部重绘…」重新涂一次。"
           : "这个工作流需要参考图，从素材节点拉一条线过来，或点「+」添加素材。");
+    }
+    if (wf.needs_video && !media.some((ref) => (ref.kind || "image") === "video")) {
+      return warn("缺少输入视频", wf.needs_image
+        ? "这个工作流需要一段源视频（动作 / 镜头 / 背景）：从视频素材节点拉一条线过来，或点「+」添加视频。"
+        : "这个工作流需要一段输入视频：从视频素材节点拉一条线过来，或点「+」添加视频。");
     }
 
     this._loading = true;
@@ -1094,6 +1135,18 @@ const CanvasComposer = {
       const state = this.state();
       if (!state) return;
       const p = state.params || (state.params = {});
+      // run_fields 里的开关（如 Turbo / 保留原声）
+      const runSwitch = event.target.closest("#cvParamsBody .switch[data-run-key]");
+      if (runSwitch) {
+        const field = WFFamily.runField(this.currentWorkflow(), runSwitch.dataset.runKey);
+        if (!field) return;
+        const next = !WFFamily.runValue(field, p[field.key]);
+        p[field.key] = next;
+        runSwitch.setAttribute("aria-checked", next ? "true" : "false");
+        if (this.mode === "gen") Canvas.save();
+        this.renderLabels();
+        return;
+      }
       const ratio = event.target.closest("[data-cv-ratio]");
       const res = event.target.closest("[data-cv-res]");
       const batch = event.target.closest("[data-cv-batch]");
@@ -1123,6 +1176,19 @@ const CanvasComposer = {
       const state = this.state();
       if (!state) return;
       const p = state.params || (state.params = {});
+      // run_fields 里的滑杆（像素预算 / 处理秒数）
+      const runRange = event.target.closest("input[data-run-key]");
+      if (runRange) {
+        const field = WFFamily.runField(this.currentWorkflow(), runRange.dataset.runKey);
+        if (!field) return;
+        p[field.key] = Number(runRange.value);
+        const out = runRange.closest(".range-row")?.querySelector("output");
+        if (out) out.textContent = WFFamily.runText(field, runRange.value);
+        if (this.mode === "gen") Canvas.save();
+        this.syncRangeFills();
+        this.renderLabels();
+        return;
+      }
       if (event.target.id === "cvScaleRange") {
         p.scale = Number(event.target.value);
         const out = event.target.parentElement.querySelector("output");

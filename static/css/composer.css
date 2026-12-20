@@ -218,6 +218,12 @@
 .field-row { display: flex; align-items: center; justify-content: space-between; }
 /* 参数弹层里的图片 / 视频两组 */
 #imageParamsGroup, #videoParamsGroup { display: flex; flex-direction: column; gap: 14px; }
+/* 工作流专属的每次生成参数（run_fields：滑杆 + 开关） */
+#runFields { display: flex; flex-direction: column; gap: 14px; }
+#runFields[hidden] { display: none; }
+#runFields .field-row label { margin: 0; }
+.field-row .switch { cursor: pointer; border: none; padding: 0; }
+.field-row .switch[disabled] { opacity: .5; cursor: default; }
 /* 滑杆：质量 0.2–2、时长 1–15 秒 */
 .range-row { display: flex; align-items: center; gap: 12px; }
 .range-row input[type="range"] {

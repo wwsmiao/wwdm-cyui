@@ -152,6 +152,10 @@ class Workflow:
             "images_per_task": self.images_per_task,
             "supports_prompt": bool(getattr(self, "supports_prompt", True)),
             "scale": getattr(self, "scale_param", None),
+            # 每次生成可调的专属参数（滑杆 / 开关），不在设置页里
+            "run_fields": getattr(self, "run_fields", None) or [],
+            # Agent 提交前是否需要自动跑 H3 提示词润色（prompt 不是视频描述的流程设 False）
+            "auto_polish": bool(getattr(self, "auto_polish", True)),
             "inpaint_note": getattr(self, "inpaint_note", "") or "",
             "limits": self.limits(),
         }
@@ -193,7 +197,7 @@ class Workflow:
     @staticmethod
     def coerce(key: str, raw):
         """设置面板里的字符串统一转成节点需要的类型。"""
-        if key in ("turbo", "use_lora", "enabled", "switch", "chunking", "custom_size", "rewrite"):
+        if key in ("turbo", "keep_audio", "use_lora", "enabled", "switch", "chunking", "custom_size", "rewrite"):
             return str(raw).strip().lower() in ("1", "true", "on", "yes", "开", "开启")
         if key in ("seed", "steps", "steps_turbo", "steps_full", "largest_size",
                    "tile_x", "tile_y", "resolution", "max_resolution", "batch_size",
@@ -213,7 +217,7 @@ class Workflow:
             except (TypeError, ValueError):
                 return None
         if key in ("cfg", "denoise", "quality", "duration", "overlap", "noise", "shift",
-                   "lora_strength", "megapixels", "turbo_strength",
+                   "lora_strength", "megapixels", "turbo_strength", "swap_strength",
                    "shift_video", "shift_audio", "preview_seconds",
                    # TTS 声音参数
                    "cfg_scale", "temperature", "top_p", "repetition_penalty",

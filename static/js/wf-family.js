@@ -54,6 +54,85 @@ const WFFamily = {
     });
     return [...map.values()].sort((a, b) => a.order - b.order);
   },
+
+  /* ---------- 每次生成可调的专属参数（工作流里的 run_fields：滑杆 / 开关） ---------- */
+  runFields(wf) {
+    return Array.isArray(wf?.run_fields) ? wf.run_fields : [];
+  },
+
+  runField(wf, key) {
+    return this.runFields(wf).find((field) => field.key === key) || null;
+  },
+
+  /* 参数值兜底：没传 / 空 → 用 default；数字限幅；开关转布尔 */
+  runValue(field, value) {
+    if (!field) return value;
+    if (value === undefined || value === null || value === "") return field.default;
+    if (field.type === "switch") {
+      if (typeof value === "string") {
+        return ["1", "true", "on", "yes", "开", "开启"].includes(value.trim().toLowerCase());
+      }
+      return !!value;
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num)) return Number(field.default) || 0;
+    const min = field.min != null ? Number(field.min) : -Infinity;
+    const max = field.max != null ? Number(field.max) : Infinity;
+    return Math.min(max, Math.max(min, num));
+  },
+
+  runText(field, value) {
+    const v = this.runValue(field, value);
+    if (field.type === "switch") return v ? "开" : "关";
+    if (Number(v) === 0 && field.zero) return field.zero;
+    const digits = field.digits != null ? Number(field.digits) : 0;
+    const text = Number(v).toFixed(digits);
+    return field.unit === "MP" ? `${text}MP` : `${text}${field.unit ? ` ${field.unit}` : ""}`;
+  },
+
+  /* 一行摘要：给创作台 / 画布节点的参数标签用，例如「1.0MP · 整段 · Turbo · 原声」 */
+  runSummary(wf, params) {
+    const p = params || {};
+    return this.runFields(wf).map((field) => {
+      const v = this.runValue(field, p[field.key]);
+      if (field.type === "switch") return v ? (field.short || field.label) : "";
+      if (Number(v) === 0 && field.zero) return field.zero;
+      if (field.key === "preview_seconds") return `前 ${Number(v)} 秒`;
+      return this.runText(field, v);
+    }).filter(Boolean).join(" · ");
+  },
+
+  /* 渲染滑杆 / 开关字段；prefix 用来区分创作台（run_）与画布（cvRun_）的 input id */
+  runHtml(fields, params = {}, prefix = "run_") {
+    return (fields || []).map((field) => {
+      const v = this.runValue(field, params[field.key]);
+      if (field.type === "switch") {
+        return `
+          <div class="field run-switch">
+            <div class="field-row">
+              <label>${escapeHtml(field.label)}</label>
+              <button type="button" class="switch" role="switch" aria-checked="${v ? "true" : "false"}"
+                      data-run-key="${escapeHtml(field.key)}"><span></span></button>
+            </div>
+            ${field.hint ? `<p class="hint">${escapeHtml(field.hint)}</p>` : ""}
+          </div>`;
+      }
+      const min = field.min ?? 0;
+      // 当前值比默认上限大（比如存过更长的处理秒数）时，滑块上限跟着扩，不然拖不回原值
+      const max = Math.max(Number(field.max ?? 100), Number(v));
+      const step = field.step ?? 1;
+      return `
+        <div class="field">
+          <label>${escapeHtml(field.label)}${field.hint ? ` <small>${escapeHtml(field.hint)}</small>` : ""}</label>
+          <div class="range-row">
+            <input type="range" id="${escapeHtml(prefix)}${escapeHtml(field.key)}"
+                   data-run-key="${escapeHtml(field.key)}"
+                   min="${min}" max="${max}" step="${step}" value="${v}">
+            <output>${escapeHtml(this.runText(field, v))}</output>
+          </div>
+        </div>`;
+    }).join("");
+  },
 };
 
 window.WFFamily = WFFamily;

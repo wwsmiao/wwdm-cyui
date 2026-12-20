@@ -180,6 +180,12 @@ const CardMenu = {
       (wf) => wf.kind === "video" && wf.category === "upscale" && wf.available !== false);
   },
 
+  /* 动作迁移：视频 + 角色图一起吃（needs_video + needs_image），源视频取当前作品 */
+  motionWorkflows() {
+    return (State.workflows || []).filter(
+      (wf) => wf.kind === "video" && wf.needs_video && wf.needs_image && wf.available !== false);
+  },
+
   /* 图片编辑类工作流：吃参考图（needs_image）、不是局部重绘、不是放大/拼接这类专用工具 */
   editWorkflows() {
     return (State.workflows || []).filter((wf) => {
@@ -245,8 +251,9 @@ const CardMenu = {
         this.cell("edit", "图片编辑", "edit", { disabled: !canEditImage || !this.editWorkflows().length }),
         this.cell("inpaint", "局部重绘", "mask", { disabled: !canEditImage || !this.inpaintWorkflows().length }),
         this.cell("video-upscale", "视频放大", "expand", { disabled: !videoUrl || !this.videoUpscaleWorkflows().length }),
+        this.cell("video-motion", "动作迁移", "video", { disabled: !videoUrl || !this.motionWorkflows().length }),
       ], this.editWorkflows().length || this.inpaintWorkflows().length || this.videoUpscaleWorkflows().length
-        ? "" : "需要图片编辑 / 视频放大工作流")}
+        || this.motionWorkflows().length ? "" : "需要图片编辑 / 视频放大 / 动作迁移工作流")}
 
       ${this.group("更多工具", [
         this.cell("refetch", "拿最新图片", "ref"),
@@ -296,7 +303,7 @@ const CardMenu = {
         const target = done.id;
         this.taskId = target;
         this.render();
-        toast("放大完成，已切到新作品");
+        toast("处理完成，已切到新作品");
       } else if (done && done.status === "error") {
         this.pendingId = "";
         toast(done.error || "放大失败", true);
@@ -384,6 +391,11 @@ const CardMenu = {
       const video = this.videoOf(task);
       if (!video) return toast("这条作品不是视频", true);
       return this.videoUpscale(task, video);
+    }
+    if (act === "video-motion") {
+      const video = this.videoOf(task);
+      if (!video) return toast("这条作品不是视频", true);
+      return this.motionTransfer(task, video);
     }
     if (act === "regen") return this.regenerate(task);
     if (act === "remove") return this.remove(task);
@@ -507,6 +519,126 @@ const CardMenu = {
     } catch (error) {
       Dialog.warn({ title: "视频放大提交失败", message: error.message });
     }
+  },
+
+  /* 动作迁移：源视频（当前作品）+ 角色图（本地选）+ 一句「替换谁」+ 像素预算 / 处理秒数 / 开关 → 提交（结果是新视频作品） */
+  async motionTransfer(task, video) {
+    const list = this.motionWorkflows();
+    if (!list.length) {
+      return Dialog.warn({
+        title: "还没有动作迁移工作流",
+        message: "把「minimax-h3-动作迁移」工作流放进 workflows/ 目录（kind = video、needs_image + needs_video）后，这里就能直接迁移这段视频的动作。",
+      });
+    }
+    const wf = list[0];
+    const value = await this.promptMotionTransfer();
+    if (!value) return;
+    const projectId = task.project_id || State.activeId;
+    try {
+      toast("正在上传角色图并提交动作迁移…");
+      const uploaded = await API.uploadReferences([value.imageFile], projectId);
+      const imageName = uploaded?.items?.[0]?.name;
+      if (!imageName) throw new Error("角色图没能传进 ComfyUI");
+      const imported = await API.importReferences([{ source: "project", name: video }]);
+      const videoName = imported?.items?.[0]?.name;
+      if (!videoName) throw new Error("源视频没能送进 ComfyUI");
+      const created = await API.generate({
+        project_id: projectId,
+        prompt: value.who,
+        workflow: wf.id,
+        params: {
+          image: imageName, video: videoName,
+          megapixels: value.megapixels, preview_seconds: value.preview_seconds,
+          turbo: value.turbo, keep_audio: value.keep_audio,
+        },
+      });
+      if (created?.id) {
+        toast("已提交动作迁移，完成后自动切到新作品");
+        this.adoptTask(created);
+        window.Main?.refreshAll?.();
+      }
+    } catch (error) {
+      Dialog.warn({ title: "动作迁移提交失败", message: error.message });
+    }
+  },
+
+  /* 动作迁移弹窗：角色图 + 替换谁 + 像素预算 + 处理秒数 + Turbo / 保留原声 */
+  promptMotionTransfer() {
+    return new Promise((resolve) => {
+      const layer = $("#promptLayer");
+      const input = $("#promptField");
+      const labelBox = $("#promptLabel");
+      if (!layer || !input) return resolve(null);
+      const prevTitle = $("#promptTitle").textContent;
+      const prevLabel = labelBox.innerHTML;
+      const prevLabelHidden = labelBox.hidden;
+      const prevOk = $("#promptOk").textContent;
+      const prevCancel = $("#promptCancel").textContent;
+
+      $("#promptTitle").textContent = "动作迁移（角色替换）";
+      labelBox.innerHTML = `
+        <span class="vu-row"><b>角色图</b><em>三视图 / 立绘 / 单张人像</em>
+          <input id="mtImage" type="file" accept="image/*" style="width:170px;text-align:left"></span>
+        <span class="vu-row"><b>替换谁</b><em>一句话，例如「穿短款旗袍的人」</em>
+          <input id="mtWho" type="text" placeholder="要替换的人" style="width:170px;text-align:left"></span>
+        <span class="vu-row"><b>像素预算</b><em>0.2 – 2.0（默认 1）</em>
+          <input id="mtMp" type="number" min="0.2" max="2" step="0.1" value="1"></span>
+        <span class="vu-row"><b>处理秒数</b><em>0 = 整段；N = 只迁移前 N 秒</em>
+          <input id="mtSec" type="number" min="0" step="1" value="0"></span>
+        <span class="vu-row"><b>Turbo 加速</b><em>开 = 4 步快出；关 = 20 步</em>
+          <input id="mtTurbo" type="checkbox" checked style="width:auto;height:auto"></span>
+        <span class="vu-row"><b>保留原声</b><em>沿用源视频音轨</em>
+          <input id="mtKeep" type="checkbox" checked style="width:auto;height:auto"></span>`;
+      labelBox.hidden = false;
+      $("#promptOk").textContent = "开始迁移";
+      $("#promptCancel").textContent = "取消";
+      input.value = "";
+      input.placeholder = "";
+      input.hidden = true;
+      layer.hidden = false;
+      const whoInput = $("#mtWho");
+      whoInput?.focus();
+
+      const finish = (result) => {
+        layer.hidden = true;
+        input.hidden = false;
+        labelBox.innerHTML = prevLabel;
+        labelBox.hidden = prevLabelHidden;
+        $("#promptTitle").textContent = prevTitle;
+        $("#promptOk").textContent = prevOk;
+        $("#promptCancel").textContent = prevCancel;
+        $("#promptOk").removeEventListener("click", ok);
+        $("#promptCancel").removeEventListener("click", cancel);
+        [whoInput, $("#mtMp"), $("#mtSec")].forEach((el) => el?.removeEventListener("keydown", onKey));
+        resolve(result);
+      };
+      const ok = () => {
+        const file = $("#mtImage")?.files?.[0];
+        const who = String(whoInput?.value || "").trim();
+        const mp = Number(String($("#mtMp")?.value || "1").trim());
+        const sec = Number(String($("#mtSec")?.value || "0").trim());
+        if (!file) return toast("先选一张角色图（图片文件）", true);
+        if (!who) return toast("写一句要替换谁，例如「穿短款旗袍的人」", true);
+        if (!Number.isFinite(mp) || mp < 0.2 || mp > 2) return toast("像素预算要在 0.2 – 2.0 之间", true);
+        if (!Number.isFinite(sec) || sec < 0) return toast("处理秒数要填 0 或正整数（0 = 整段）", true);
+        finish({
+          imageFile: file, who,
+          megapixels: Math.round(mp * 100) / 100,
+          preview_seconds: Math.min(3600, Math.floor(sec)),
+          turbo: !!$("#mtTurbo")?.checked,
+          keep_audio: !!$("#mtKeep")?.checked,
+        });
+      };
+      const cancel = () => finish(null);
+      const onKey = (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") { event.preventDefault(); ok(); }
+        if (event.key === "Escape") { event.preventDefault(); cancel(); }
+      };
+      $("#promptOk").addEventListener("click", ok);
+      $("#promptCancel").addEventListener("click", cancel);
+      [whoInput, $("#mtMp"), $("#mtSec")].forEach((el) => el?.addEventListener("keydown", onKey));
+    });
   },
 
   /* 视频放大弹窗：放大倍数 + 试跑秒数（0 = 整段） */
