@@ -4,22 +4,30 @@
 .canvas-view {
   position: absolute; inset: 0; overflow: hidden; cursor: grab;
   background-color: #141615;
-  background-image: radial-gradient(circle, #3a403b 1px, transparent 1.2px);
-  background-size: var(--cv-grid, 22px) var(--cv-grid, 22px);
-  background-position: var(--cv-bg-x, 0px) var(--cv-bg-y, 0px);
   touch-action: none;
 }
 .canvas-view.panning { cursor: grabbing; }
 
-/* 世界层：所有节点和连线都在这层里，一起被平移/缩放 */
-.canvas-world {
-  position: absolute; left: 0; top: 0; width: 20000px; height: 20000px;
-  transform-origin: 0 0; will-change: transform;
+/* 点阵底单独一层：平移/缩放只动这一层的 transform（GPU 合成），
+   不再把自定义属性改在 #canvasView 上导致整棵节点树每帧重算样式 */
+.canvas-grid {
+  position: absolute; inset: -80px; z-index: 0; pointer-events: none;
+  background-image: radial-gradient(circle, #3a403b 1px, transparent 1.2px);
+  background-repeat: repeat;
+  background-size: 22px 22px;
+  will-change: transform;
 }
-/* 连线层向四周扩出 20 万 px，节点被拖到负坐标世界时连线依然可点击 */
+
+/* 世界层：所有节点和连线都在这层里，一起被平移/缩放。
+   宽高给 0：子元素全是绝对定位（overflow 可见），图层边界只包住真实内容，
+   不会因为固定 20000×20000 的盒子在缩放时占用巨量栅格内存 */
+.canvas-world {
+  position: absolute; left: 0; top: 0; width: 0; height: 0;
+  transform-origin: 0 0; will-change: transform; z-index: 1;
+}
+/* 连线层不设巨大画布：坐标直接用世界坐标，溢出照常绘制（overflow visible） */
 .canvas-edges {
-  position: absolute; left: -200000px; top: -200000px;
-  width: 400000px; height: 400000px;
+  position: absolute; left: 0; top: 0; width: 1px; height: 1px;
   overflow: visible; pointer-events: none;
 }
 .cv-edge { pointer-events: auto; }
@@ -32,16 +40,8 @@
   pointer-events: none; stroke-linecap: round;
   transition: opacity .16s, stroke-width .16s;
 }
-/* 极淡的流动虚线，只提示方向 */
-.cv-edge-flow {
-  fill: none; stroke: var(--accent); stroke-width: 1.2; stroke-linecap: round;
-  pointer-events: none; stroke-dasharray: 2 12; opacity: .28;
-  animation: cv-edge-dash 1.8s linear infinite;
-}
-@keyframes cv-edge-dash { to { stroke-dashoffset: -28; } }
 .cv-edge:hover .cv-edge-line { opacity: .85; stroke-width: 1.4; }
 .cv-edge.emph .cv-edge-line { opacity: .9; stroke-width: 1.5; }
-.cv-edge.emph .cv-edge-flow { opacity: .45; }
 .cv-edge.temp .cv-edge-line {
   stroke: var(--accent); stroke-width: 1.2; opacity: .8;
   stroke-dasharray: 5 5;
@@ -93,8 +93,11 @@
 /* ---------- 节点 ---------- */
 .cv-node {
   position: absolute; width: 232px; user-select: none; cursor: grab;
-  z-index: 1; animation: cv-node-in .2s ease both;
+  z-index: 1;
 }
+/* 入场动画只给新建的节点（cv-node-new 一次性类）：不要再挂在 .cv-node 上，
+   否则手势加速态 cv-fast 一开一关就会让所有节点重播动画 → 每次平移都整屏闪一下 */
+.cv-node.cv-node-new { animation: cv-node-in .2s ease both; }
 .cv-node.selected { z-index: 4; }
 .cv-node.menu-target { z-index: 5; }
 .cv-node:active { cursor: grabbing; }
@@ -240,14 +243,14 @@
 
 /* ---------- 画布内创作区 ---------- */
 .cv-composer {
-  /* 位置由 CanvasComposer.follow() 根据选中节点的屏幕位置实时计算 */
-  position: absolute; left: 0; top: 0; bottom: auto; transform: none;
+  /* 位置由 CanvasComposer.follow() 根据选中节点实时计算，用 transform 定位避免回流 */
+  position: absolute; left: 0; top: 0; bottom: auto; transform: translate3d(0, 0, 0);
   width: min(880px, calc(100% - 24px)); z-index: 7;
   display: flex; flex-direction: column; gap: 9px;
   padding: 14px 16px 13px;
   background: #1d201f; border: 1px solid #3b413a; border-radius: 18px;
   box-shadow: 0 24px 60px rgba(0,0,0,.58);
-  will-change: left, top;
+  will-change: transform;
 }
 .cv-composer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cv-editing {
@@ -503,3 +506,15 @@
 /* 节点名：双击可改名，给一点可点提示 */
 .cv-node-name { cursor: text; }
 .cv-node-name:hover { color: var(--accent); text-decoration: underline dotted rgba(200,255,90,.5); }
+
+/* ---------- 手势加速态：平移 / 缩放 / 拖动节点期间关掉重特效 ---------- */
+.canvas-view.cv-fast .cv-node-frame { box-shadow: none; }
+.canvas-view.cv-fast .cv-node.selected .cv-node-frame {
+  box-shadow: 0 0 0 1px rgba(214,245,58,.25);
+}
+.canvas-view.cv-fast .cv-gen-progress { backdrop-filter: none; }
+.canvas-view.cv-fast .cv-node,
+.canvas-view.cv-fast .cv-node-frame,
+.canvas-view.cv-fast .cv-edge-line,
+.canvas-view.cv-fast .cv-edge-hit,
+.canvas-view.cv-fast .cv-group { transition: none !important; }

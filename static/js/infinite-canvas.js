@@ -6,7 +6,7 @@ const MAX_ZOOM = 10;
 
 const Canvas = {
   STORE: "wwdm-canvas-layouts",
-  EDGE_ORIGIN: 200000,   // 连线 SVG 向四周扩出去，节点被拖到负坐标时连线也能点中
+  EDGE_ORIGIN: 0,       // 连线直接用世界坐标（SVG 画布贴在世界原点、overflow 可见），不再向四周扩 20 万 px
   layouts: {},
   projectId: "",
   view: "card",
@@ -29,6 +29,22 @@ const Canvas = {
   textEditorNode: "",
   _justMoved: "",
   _mmQueued: false,
+  _cameraQueued: false,
+  _followQueued: false,
+  _miniDirty: true,
+  _miniBase: null,
+  _miniKey: "",
+  _elMap: new Map(),
+  _idMap: new Map(),
+  _edgeEls: [],
+  _dirtyEdgeIds: null,
+  _edgesFrame: 0,
+  _fastTimer: 0,
+  _zoomFrame: 0,
+  _pendingZoom: null,
+  _camSaveTimer: 0,
+  _gridSize: 0,
+  _viewRect: null,
 
   // ---------- 持久化 ----------
   init() {
@@ -172,8 +188,21 @@ const Canvas = {
   },
 
   saveCamera() {
+    clearTimeout(this._camSaveTimer);
+    this._camSaveTimer = 0;
     this.layout().camera = { ...this.camera };
     this.save();
+  },
+
+  /* 滚轮连续缩放时别每格都整份序列化布局写 localStorage（节点多时会明显卡顿），停手后再落盘 */
+  scheduleCameraSave() {
+    this.layout().camera = { ...this.camera };
+    clearTimeout(this._camSaveTimer);
+    this._camSaveTimer = setTimeout(() => {
+      this._camSaveTimer = 0;
+      this.layout().camera = { ...this.camera };
+      this.save();
+    }, 260);
   },
 
   // ---------- 数据 ----------
@@ -327,15 +356,29 @@ const Canvas = {
 
 
 
-  byId(id) { return this.nodes.find((node) => node.id === id) || null; },
+  byId(id) { return this._idMap.get(id) || this.nodes.find((node) => node.id === id) || null; },
 
-  elOf(id) { return $(`.cv-node[data-node="${CSS.escape(id)}"]`, $("#canvasNodes")); },
+  elOf(id) {
+    const cached = this._elMap.get(id);
+    if (cached && cached.isConnected) return cached;
+    const el = $(`.cv-node[data-node="${CSS.escape(id)}"]`, $("#canvasNodes"));
+    if (el) this._elMap.set(id, el);
+    return el;
+  },
 
+  /* 端口中心（相对世界坐标）：测量结果缓存在 node._ports 上，拖节点刷连线时不再逐条查 DOM / 读 offset */
   portPos(id, side) {
     const node = this.byId(id);
+    if (!node) return null;
+    const cached = node._ports?.[side];
+    if (cached) {
+      return {
+        x: node.x + cached.x + this.EDGE_ORIGIN,
+        y: node.y + cached.y + this.EDGE_ORIGIN,
+      };
+    }
     const port = $(`.cv-port--${side}`, this.elOf(id) || document);
-    if (!node || !port) return null;
-    // 连线层向负坐标扩了 EDGE_ORIGIN，SVG 坐标要整体平移进去
+    if (!port) return null;
     return {
       x: node.x + port.offsetLeft + port.offsetWidth / 2 + this.EDGE_ORIGIN,
       y: node.y + port.offsetTop + port.offsetHeight / 2 + this.EDGE_ORIGIN,
@@ -445,12 +488,20 @@ const Canvas = {
 
   render() {
     if (State.viewMode !== "canvas") return;
+    // 手势（平移 / 缩放 / 拖节点 / 框选）进行中不整屏重建：轮询触发的 render 延后到松手后补一次
+    if (this.hasGesture()) {
+      this._pendingRender = true;
+      this.schedulePendingRender();
+      return;
+    }
     this.syncProject();
     this.reconcile();
     this.nodes = this.buildNodes();
+    this._idMap = new Map(this.nodes.map((node) => [node.id, node]));
     const known = new Set(this.nodes.map((node) => node.id));
     const layout = this.layout();
     this.edges = (layout.edges || []).filter((edge) => known.has(edge.from) && known.has(edge.to));
+    this._miniDirty = true;
 
     this.syncNodes();
     this.nodes.forEach((node) => {
@@ -465,12 +516,36 @@ const Canvas = {
         ? mediaEl.offsetTop + mediaEl.offsetHeight / 2
         : (frameEl?.offsetHeight || el.offsetHeight) / 2;
       el.querySelectorAll(".cv-port").forEach((port) => { port.style.top = `${center}px`; });
+      // 顺手量一次端口中心并缓存，之后刷连线只算坐标不查 DOM
+      const ports = {};
+      el.querySelectorAll(".cv-port").forEach((port) => {
+        ports[port.dataset.port] = {
+          x: port.offsetLeft + port.offsetWidth / 2,
+          y: port.offsetTop + port.offsetHeight / 2,
+        };
+      });
+      node._ports = ports;
     });
     this.syncGroups();
     this.drawEdges();
     this.applyCamera();
     this.refreshSelection();
     window.CanvasComposer?.refresh();
+  },
+
+  schedulePendingRender() {
+    if (this._renderFrame) return;
+    const tick = () => {
+      this._renderFrame = 0;
+      if (!this._pendingRender) return;
+      if (this.hasGesture()) {
+        this._renderFrame = requestAnimationFrame(tick);
+        return;
+      }
+      this._pendingRender = false;
+      this.render();
+    };
+    this._renderFrame = requestAnimationFrame(tick);
   },
 
   /* 增量渲染：只重建结构真正变化的节点，进度/名称原地更新 —— 运行中不再闪烁 */
@@ -491,10 +566,11 @@ const Canvas = {
     const layer = $("#canvasNodes");
     if (!layer) return;
     const seen = new Set();
+    this._elMap = new Map();
     this.nodes.forEach((node) => {
       seen.add(node.id);
       const selector = `[data-node="${CSS.escape(node.id)}"]`;
-      let el = layer.querySelector(selector);
+      let el = this._elMap.get(node.id) || layer.querySelector(selector);
       const sig = this.signatureOf(node);
       if (!el || el._sig !== sig) {
         const holder = document.createElement("div");
@@ -502,10 +578,13 @@ const Canvas = {
         const fresh = holder.firstElementChild;
         if (!fresh) return;
         fresh._sig = sig;
+        fresh.classList.add("cv-node-new");
+        setTimeout(() => fresh.classList.remove("cv-node-new"), 260);
         if (el) el.replaceWith(fresh);
         else layer.appendChild(fresh);
         el = fresh;
       }
+      this._elMap.set(node.id, el);
       el.style.left = `${node.x}px`;
       el.style.top = `${node.y}px`;
       el.classList.toggle("selected", this.selection.has(node.id));
@@ -537,6 +616,7 @@ const Canvas = {
 
   /* 组框：按成员包围盒自适应，空组自动解散 */
   syncGroups() {
+    this._miniDirty = true;
     const layout = this.layout();
     const groups = layout.groups;
     const positions = new Map(this.nodes.map((node) => [node.id, node]));
@@ -752,24 +832,150 @@ const Canvas = {
       return `<g class="cv-edge${emph}" data-edge="${index}">
                 <path class="cv-edge-hit" d="${d}"></path>
                 <path class="cv-edge-line" d="${d}" marker-end="url(#cvArrow)"></path>
-                <path class="cv-edge-flow" d="${d}"></path>
               </g>`;
     });
-    if (tempPath) parts.push(`<g class="cv-edge temp"><path class="cv-edge-line" d="${tempPath}"></path></g>`);
+    // 拖连线时的临时线单独一个元素：移动时只改它的 d，不再整组重建
+    parts.push(`<g class="cv-edge temp" id="cvTempEdge"${tempPath ? "" : ` style="display:none"`}><path class="cv-edge-line" d="${tempPath || ""}"></path></g>`);
     svg.innerHTML = defs + parts.join("");
+    this._edgeEls = [];
+    svg.querySelectorAll("g.cv-edge[data-edge]").forEach((g) => {
+      const edge = this.edges[Number(g.dataset.edge)];
+      if (!edge) return;
+      const paths = g.children;
+      this._edgeEls.push({ from: edge.from, to: edge.to, hit: paths[0], line: paths[1] });
+    });
+    this._miniDirty = true;
+  },
+
+  /* 只更新拖连线时的临时线 */
+  setTempEdge(d) {
+    const el = document.getElementById("cvTempEdge");
+    if (!el) return;
+    const path = el.firstElementChild;
+    if (!d) {
+      el.style.display = "none";
+      return;
+    }
+    if (el.style.display === "none") el.style.display = "";
+    if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+  },
+
+  /* 只更新跟这些节点相连的连线（拖动节点 / 组时用，避免整组重建 SVG） */
+  updateEdgesFor(ids) {
+    if (!this._edgeEls.length) return;
+    const set = ids instanceof Set ? ids : new Set(ids || []);
+    this._edgeEls.forEach((item) => {
+      if (!set.has(item.from) && !set.has(item.to)) return;
+      const a = this.portPos(item.from, "out");
+      const b = this.portPos(item.to, "in");
+      if (!a || !b) return;
+      const d = this.curve(a, b);
+      item.hit.setAttribute("d", d);
+      item.line.setAttribute("d", d);
+    });
+  },
+
+  queueEdgesFor(ids) {
+    if (!this._dirtyEdgeIds) this._dirtyEdgeIds = new Set();
+    (ids || []).forEach((id) => { if (id) this._dirtyEdgeIds.add(id); });
+    if (this._edgesFrame) return;
+    this._edgesFrame = requestAnimationFrame(() => {
+      this._edgesFrame = 0;
+      const set = this._dirtyEdgeIds;
+      this._dirtyEdgeIds = null;
+      if (set?.size) this.updateEdgesFor(set);
+    });
+  },
+
+  flushEdges() {
+    if (this._edgesFrame) {
+      cancelAnimationFrame(this._edgesFrame);
+      this._edgesFrame = 0;
+    }
+    const set = this._dirtyEdgeIds;
+    this._dirtyEdgeIds = null;
+    if (set?.size) this.updateEdgesFor(set);
   },
 
   applyCamera() {
     const world = $("#canvasInner");
-    const view = $("#canvasView");
-    if (!world || !view) return;
-    world.style.transform = `translate(${Math.round(this.camera.x)}px, ${Math.round(this.camera.y)}px) scale(${this.camera.zoom})`;
-    const grid = 22 * this.camera.zoom;
-    view.style.setProperty("--cv-grid", `${grid}px ${grid}px`);
-    view.style.setProperty("--cv-bg-x", `${Math.round(this.camera.x)}px`);
-    view.style.setProperty("--cv-bg-y", `${Math.round(this.camera.y)}px`);
+    if (!world) return;
+    const x = Math.round(this.camera.x);
+    const y = Math.round(this.camera.y);
+    const zoom = this.camera.zoom;
+    world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    const gridEl = $("#canvasGrid");
+    if (gridEl) {
+      const grid = 22 * zoom;
+      if (this._gridSize !== grid) {
+        this._gridSize = grid;
+        gridEl.style.backgroundSize = `${grid}px ${grid}px`;
+      }
+      // 网格层只做不超过一个格距的平移（GPU transform），平移时无需重绘点阵
+      const gx = ((x % grid) + grid) % grid;
+      const gy = ((y % grid) + grid) % grid;
+      gridEl.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
+    }
     this.queueMinimap();
-    window.CanvasComposer?.follow();
+    this.queueFollow();
+  },
+
+  /* 把同一帧里的多次相机变化合成一次应用（高回报率鼠标 / 触控板滚轮） */
+  queueCamera() {
+    if (this._cameraQueued) return;
+    this._cameraQueued = true;
+    requestAnimationFrame(() => {
+      this._cameraQueued = false;
+      this.applyCamera();
+    });
+  },
+
+  queueFollow() {
+    if (this._followQueued) return;
+    this._followQueued = true;
+    requestAnimationFrame(() => {
+      this._followQueued = false;
+      window.CanvasComposer?.follow();
+    });
+  },
+
+  /* 手势期间给画布加 cv-fast：关掉阴影 / 模糊 / 动画，松手后自动恢复 */
+  markFast() {
+    const view = $("#canvasView");
+    if (!view) return;
+    if (!view.classList.contains("cv-fast")) view.classList.add("cv-fast");
+    clearTimeout(this._fastTimer);
+    this._fastTimer = setTimeout(() => {
+      this._fastTimer = 0;
+      view.classList.remove("cv-fast");
+    }, 350);
+  },
+
+  /* 画布视口相对页面的位置（缓存，窗口大小变化 / 切回画布时失效） */
+  viewRect(force = false) {
+    const view = $("#canvasView");
+    if (!view) return { left: 0, top: 0, width: 0, height: 0 };
+    if (force || !this._viewRect) this._viewRect = view.getBoundingClientRect();
+    return this._viewRect;
+  },
+
+  queueZoom(factor, px, py) {
+    this.markFast();
+    if (this._pendingZoom) {
+      this._pendingZoom.factor *= factor;
+      this._pendingZoom.px = px;
+      this._pendingZoom.py = py;
+    } else {
+      this._pendingZoom = { factor, px, py };
+    }
+    if (this._zoomFrame) return;
+    this._zoomFrame = requestAnimationFrame(() => {
+      this._zoomFrame = 0;
+      const job = this._pendingZoom;
+      this._pendingZoom = null;
+      if (!job) return;
+      this.zoomAt(this.camera.zoom * job.factor, job.px, job.py);
+    });
   },
 
   // ---------- 视图操作 ----------
@@ -781,6 +987,7 @@ const Canvas = {
       window.CanvasComposer?.hide();
       return;
     }
+    this._viewRect = null;
     this.render();
     State.zoom = this.camera.zoom;
     $("#zoomLabel").textContent = `${Math.round(this.camera.zoom * 100)}%`;
@@ -797,8 +1004,9 @@ const Canvas = {
     this.camera.zoom = target;
     State.zoom = target;
     $("#zoomLabel").textContent = `${Math.round(target * 100)}%`;
+    this.markFast();
     this.applyCamera();
-    this.saveCamera();
+    this.scheduleCameraSave();
   },
 
   setZoom(value) {
@@ -1861,6 +2069,8 @@ const Canvas = {
   },
 
   // ---------- 小地图 ----------
+  /* 小地图：节点 / 连线 / 组框画在一张离屏底图上缓存，平移缩放每帧只贴底图 + 画视口框；
+     只有布局变化（_miniDirty）才重画底图，节点多时不再每帧遍历全部节点重绘 */
   drawMinimap() {
     const canvas = $("#cvMinimapCanvas");
     if (!canvas || $("#cvMinimap")?.hidden) return;
@@ -1869,7 +2079,6 @@ const Canvas = {
     const ctx = canvas.getContext("2d");
     const W = canvas.width;
     const H = canvas.height;
-    ctx.clearRect(0, 0, W, H);
     const zoom = this.camera.zoom;
     const viewport = {
       x: -this.camera.x / zoom,
@@ -1893,35 +2102,54 @@ const Canvas = {
     const oy = (H - bh * scale) / 2 - minY * scale;
     this._minimapBounds = { minX, minY, scale, ox, oy };
     if (this._miniDragBounds) this._miniDragBounds = { ...this._minimapBounds };
-    ctx.fillStyle = "rgba(20,22,20,.0)";
-    ctx.strokeStyle = "rgba(157,166,157,.32)";
-    ctx.lineWidth = 2;
-    this.edges.forEach((edge) => {
-      const a = this.byId(edge.from);
-      const b = this.byId(edge.to);
-      if (!a || !b) return;
-      ctx.beginPath();
-      ctx.moveTo(ox + (a.x + a.w / 2 - minX) * scale, oy + (a.y + a.h / 2 - minY) * scale);
-      ctx.lineTo(ox + (b.x + b.w / 2 - minX) * scale, oy + (b.y + b.h / 2 - minY) * scale);
-      ctx.stroke();
-    });
-    this.nodes.forEach((node) => {
-      ctx.fillStyle = node.type === "gen" ? "rgba(214,245,58,.75)"
-        : node.type === "text" ? "rgba(120,170,240,.7)"
-          : "rgba(154,163,154,.6)";
-      ctx.fillRect(ox + (node.x - minX) * scale, oy + (node.y - minY) * scale,
-        Math.max(3, node.w * scale), Math.max(3, node.h * scale));
-      if (this.selection.has(node.id)) {
-        ctx.strokeStyle = "rgba(214,245,58,.95)";
-        ctx.strokeRect(ox + (node.x - minX) * scale, oy + (node.y - minY) * scale,
-          Math.max(3, node.w * scale), Math.max(3, node.h * scale));
+    const key = `${W}x${H}|${minX.toFixed(1)},${minY.toFixed(1)},${maxX.toFixed(1)},${maxY.toFixed(1)}`;
+    if (!this._miniDirty && this._miniBase && this._miniKey === key) {
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(this._miniBase, 0, 0);
+    } else {
+      if (!this._miniBase) {
+        this._miniBase = document.createElement("canvas");
+        this._miniBase.width = W;
+        this._miniBase.height = H;
       }
-    });
-    Object.values(this.layout().groups || {}).forEach((group) => {
-      if (!group.rect) return;
-      ctx.strokeStyle = "rgba(214,245,58,.4)";
-      ctx.strokeRect(ox + (group.rect.x - minX) * scale, oy + (group.rect.y - minY) * scale,
-        group.rect.w * scale, group.rect.h * scale);
+      const bctx = this._miniBase.getContext("2d");
+      bctx.clearRect(0, 0, W, H);
+      bctx.strokeStyle = "rgba(157,166,157,.32)";
+      bctx.lineWidth = 2;
+      this.edges.forEach((edge) => {
+        const a = this.byId(edge.from);
+        const b = this.byId(edge.to);
+        if (!a || !b) return;
+        bctx.beginPath();
+        bctx.moveTo(ox + (a.x + a.w / 2 - minX) * scale, oy + (a.y + a.h / 2 - minY) * scale);
+        bctx.lineTo(ox + (b.x + b.w / 2 - minX) * scale, oy + (b.y + b.h / 2 - minY) * scale);
+        bctx.stroke();
+      });
+      this.nodes.forEach((node) => {
+        bctx.fillStyle = node.type === "gen" ? "rgba(214,245,58,.75)"
+          : node.type === "text" ? "rgba(120,170,240,.7)"
+            : "rgba(154,163,154,.6)";
+        bctx.fillRect(ox + (node.x - minX) * scale, oy + (node.y - minY) * scale,
+          Math.max(3, node.w * scale), Math.max(3, node.h * scale));
+      });
+      Object.values(this.layout().groups || {}).forEach((group) => {
+        if (!group.rect) return;
+        bctx.strokeStyle = "rgba(214,245,58,.4)";
+        bctx.strokeRect(ox + (group.rect.x - minX) * scale, oy + (group.rect.y - minY) * scale,
+          group.rect.w * scale, group.rect.h * scale);
+      });
+      this._miniKey = key;
+      this._miniDirty = false;
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(this._miniBase, 0, 0);
+    }
+    // 选中框与当前视口框每帧更新（只画几个描边，代价很低）
+    ctx.strokeStyle = "rgba(214,245,58,.95)";
+    ctx.lineWidth = 2;
+    this.nodes.forEach((node) => {
+      if (!this.selection.has(node.id)) return;
+      ctx.strokeRect(ox + (node.x - minX) * scale, oy + (node.y - minY) * scale,
+        Math.max(3, node.w * scale), Math.max(3, node.h * scale));
     });
     ctx.strokeStyle = "rgba(214,245,58,.9)";
     ctx.strokeRect(ox + (viewport.x - minX) * scale, oy + (viewport.y - minY) * scale,
@@ -1980,6 +2208,7 @@ const Canvas = {
   // ---------- 选择 / 菜单 ----------
   refreshSelection() {
     $$(".cv-node").forEach((el) => el.classList.toggle("selected", this.selection.has(el.dataset.node)));
+    this.queueMinimap();
     const tip = $("#canvasBottomTip");
     if (!tip) return;
     if (this.selection.size > 1) {
@@ -2271,9 +2500,9 @@ const Canvas = {
     view.addEventListener("wheel", (event) => {
       if (event.target.closest(".canvas-toolbar, .cv-composer, .popover")) return;
       event.preventDefault();
-      const rect = view.getBoundingClientRect();
-      this.zoomAt(
-        this.camera.zoom * (event.deltaY < 0 ? 1.09 : 1 / 1.09),
+      const rect = this.viewRect();
+      this.queueZoom(
+        event.deltaY < 0 ? 1.09 : 1 / 1.09,
         event.clientX - rect.left,
         event.clientY - rect.top,
       );
@@ -2670,6 +2899,7 @@ const Canvas = {
       }
     });
     window.addEventListener("resize", () => {
+      this._viewRect = null;
       this.closeMenu(); this.closeAddMenu();
       window.CanvasComposer?.follow();
       this.queueMinimap();
@@ -2859,7 +3089,11 @@ const Canvas = {
       layout.nodes[node.id] = { x: Math.round(node.x), y: Math.round(node.y) };
       changed = true;
     });
-    if (changed) this.save();
+    if (changed) {
+      this._miniDirty = true;
+      this.queueMinimap();
+      this.save();
+    }
   },
 
   /* 手势被打断（窗口失焦 / 指针取消 / 松手事件丢失）时就地收尾。
@@ -2949,8 +3183,9 @@ const Canvas = {
         groupEl.style.left = `${Math.round(this._gmove.groupX + dx)}px`;
         groupEl.style.top = `${Math.round(this._gmove.groupY + dy)}px`;
       }
-      this.drawEdges();
-      window.CanvasComposer?.follow();
+      this.queueEdgesFor(this._gmove.items.map((item) => item.id));
+      this.queueFollow();
+      this.markFast();
       return;
     }
     if (this._pan) {
@@ -2961,7 +3196,8 @@ const Canvas = {
       if (!this._pan.moved) return;
       this.camera.x = this._pan.cx + dx;
       this.camera.y = this._pan.cy + dy;
-      this.applyCamera();
+      this.markFast();
+      this.queueCamera();
       return;
     }
     if (this._link) {
@@ -2973,7 +3209,7 @@ const Canvas = {
       const worldY = (event.clientY - rect.top - this.camera.y) / this.camera.zoom;
       const start = this.portPos(this._link.from, "out");
       if (start) {
-        this.drawEdges(this.curve(start, {
+        this.setTempEdge(this.curve(start, {
           x: worldX + this.EDGE_ORIGIN,
           y: worldY + this.EDGE_ORIGIN,
         }));
@@ -3035,8 +3271,9 @@ const Canvas = {
         const el = this.elOf(item.id);
         if (el) { el.style.left = `${node.x}px`; el.style.top = `${node.y}px`; }
       });
-      this.drawEdges();
-      window.CanvasComposer?.follow();
+      this.queueEdgesFor(this._move.items.map((item) => item.id));
+      this.queueFollow();
+      this.markFast();
     }
   },
 
@@ -3109,12 +3346,14 @@ const Canvas = {
     }
     if (this._gmove) {
       if (this._gmove.moved) this.persistDragPositions(this._gmove.items);
+      this.flushEdges();
       this._gmove = null;
     }
     if (this._move) {
       this.elOf(this._move.id)?.classList.remove("dragging");
       view?.classList.remove("dragging-node");
       if (this._move.moved) {
+        this.flushEdges();
         this._justMoved = this._move.id;
         clearTimeout(this._justMovedTimer);
         this._justMovedTimer = setTimeout(() => { this._justMoved = ""; }, 80);
@@ -3136,6 +3375,7 @@ const Canvas = {
       const wasClick = !this._pan.moved;
       this._pan = null;
       view.classList.remove("panning");
+      this.applyCamera();
       this.saveCamera();
       if (wasClick) this.setSelection([], "");
     }

@@ -16,6 +16,8 @@ const Works = {
       t.id, t.status, t.progress, t.images.length, t.prompt,
     ]));
     if (signature === this._signature || this._dragging) return;
+    // 画布手势进行中（平移 / 缩放 / 拖节点）：先不重建卡片和画布 DOM，松手后下一轮轮询补上
+    if (State.viewMode === "canvas" && window.Canvas?.hasGesture?.()) return;
     this._signature = signature;
     this.render();
   },

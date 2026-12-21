@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/notes.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/context-menu.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/composer.css', v='20261220a') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/infinite-canvas.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/infinite-canvas.css', v='20261221b') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/monitor.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css', v='20261213a') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery.css') }}">
@@ -206,6 +206,7 @@
         <span class="canvas-tip">拖空白平移 · Ctrl 拖空白框选 · 滚轮缩放 · 右键空白添加 / 打组 · 文件可直接拖入</span>
       </div>
       <input type="file" id="canvasImportInput" accept="application/json,.json" hidden>
+      <div class="canvas-grid" id="canvasGrid"></div>
       <div class="canvas-world" id="canvasInner">
         <svg class="canvas-edges" id="canvasEdges"></svg>
         <div class="canvas-groups" id="canvasGroups"></div>
@@ -1091,9 +1092,9 @@
 <script src="{{ url_for('static', filename='js/state.js', v='20261216b') }}"></script>
 <script src="{{ url_for('static', filename='js/projects.js') }}"></script>
 <script src="{{ url_for('static', filename='js/composer.js', v='20261220a') }}"></script>
-<script src="{{ url_for('static', filename='js/infinite-canvas.js', v='20261218b') }}"></script>
-<script src="{{ url_for('static', filename='js/canvas-composer.js', v='20261220a') }}"></script>
-<script src="{{ url_for('static', filename='js/works.js') }}"></script>
+<script src="{{ url_for('static', filename='js/infinite-canvas.js', v='20261221b') }}"></script>
+<script src="{{ url_for('static', filename='js/canvas-composer.js', v='20261221a') }}"></script>
+<script src="{{ url_for('static', filename='js/works.js', v='20261221b') }}"></script>
 <script src="{{ url_for('static', filename='js/card-menu.js', v='20261220a') }}"></script>
 <script src="{{ url_for('static', filename='js/mask-editor.js') }}"></script>
 <script src="{{ url_for('static', filename='js/workbench-edit.js') }}"></script>

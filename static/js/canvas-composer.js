@@ -54,32 +54,46 @@ const CanvasComposer = {
     if (tip) tip.hidden = true;
   },
 
-  /* 创作区跟随选中节点：横向居中对齐节点，优先放在节点下方，空间不够就翻到上方 */
+  /* 创作区跟随选中节点：横向居中对齐节点，优先放在节点下方，空间不够就翻到上方。
+     位置全部按节点数据 + 相机换算，用 transform 定位；平移 / 缩放每帧调用也不读布局、不触发回流 */
   follow() {
     if (!this.visible()) return;
-    const nodeEl = Canvas.elOf(this.nodeId);
+    const node = Canvas.byId(this.nodeId);
     const view = $("#canvasView");
     const composer = $("#cvComposer");
-    if (!nodeEl || !view || !composer || composer.hidden) return;
-    const vr = view.getBoundingClientRect();
-    const nr = nodeEl.getBoundingClientRect();
-    const width = composer.offsetWidth;
-    const height = composer.offsetHeight;
+    if (!node || !view || !composer || composer.hidden) return;
+    const vr = Canvas.viewRect ? Canvas.viewRect() : view.getBoundingClientRect();
+    let box = this._box;
+    if (!box) {
+      box = this._box = { w: composer.offsetWidth, h: composer.offsetHeight };
+    }
+    const width = box.w;
+    const height = box.h;
+    const zoom = Canvas.camera.zoom;
+    const nx = node.x * zoom + Canvas.camera.x - vr.left;
+    const ny = node.y * zoom + Canvas.camera.y - vr.top;
+    const nw = (node.w || 0) * zoom;
+    const nh = (node.h || 0) * zoom;
     const pad = 12;
     const gap = 14;
-    let left = nr.left + nr.width / 2 - width / 2 - vr.left;
+    let left = nx + nw / 2 - width / 2;
     left = Math.max(pad, Math.min(left, vr.width - width - pad));
-    let top = nr.bottom - vr.top + gap;
+    let top = ny + nh + gap;
     if (top + height > vr.height - pad) {
-      const above = nr.top - vr.top - height - gap;
+      const above = ny - height - gap;
       top = above >= pad ? above : Math.max(pad, vr.height - height - pad);
     }
-    composer.style.left = `${Math.round(left)}px`;
-    composer.style.top = `${Math.round(top)}px`;
+    composer.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+  },
+
+  /* 创作区高度会随内容变化：内容更新时作废缓存的尺寸，下次 follow 重新量一次 */
+  invalidateBox() {
+    this._box = null;
   },
 
   hide() {
     $("#cvComposer").hidden = true;
+    this._box = null;
     this.closePops();
     const tip = $("#canvasBottomTip");
     if (tip) tip.hidden = false;
@@ -175,6 +189,7 @@ const CanvasComposer = {
 
   // ---------- 渲染 ----------
   syncAll() {
+    this._box = null;
     const node = this.target();
     const state = this.state();
     if (!node || !state) return this.hide();
@@ -207,6 +222,7 @@ const CanvasComposer = {
   },
 
   renderRefs() {
+    this._box = null;
     const box = $("#cvRefs");
     const refs = this.refs();
     // 按类型各自编号（图片 1 / 视频 1 / 音频 1），多参考时不会出现「视频 4」这种错位编号
@@ -970,6 +986,7 @@ const CanvasComposer = {
     const el = $("#cvPrompt");
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    this._box = null;
     requestAnimationFrame(() => this.follow());
   },
 
